@@ -18,6 +18,9 @@ from services.chat import ChatServiceError
 from services.ioc import ServiceProvider
 
 load_env_files()
+# Without this the per-call metrics of `services.chat` would be dropped by the root logger.
+logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
+logging.getLogger('httpx').setLevel(logging.WARNING)
 
 
 @asynccontextmanager

@@ -12,6 +12,16 @@ from models import User
 
 
 @pytest.fixture
+def guest_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """Application without a database."""
+    monkeypatch.setenv('DATABASE_URL', '')
+    app.dependency_overrides.clear()
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, str]]:
     url = os.getenv('TEST_DATABASE_URL')
     if not url:

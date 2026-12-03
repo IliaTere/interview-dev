@@ -63,5 +63,5 @@ async def create_chat_reply(
         accounts = await request.state.dishka_container.get(AccountService)
         await accounts.current_user(request.cookies.get(SESSION_COOKIE))
     history = [{'role': item.role, 'content': item.content} for item in payload.messages]
-    reply_text = await service.generate_reply(window_messages(history))
-    return ChatResponse(message=ChatMessage(role='assistant', content=reply_text))
+    reply = await service.generate_reply(window_messages(history))
+    return ChatResponse(message=ChatMessage(role='assistant', content=reply.content))

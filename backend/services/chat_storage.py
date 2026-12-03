@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Chat, ChatTurn
-from services.chat import ChatServiceError
+from services.chat import ChatServiceError, Reply
 from services.memory import Turn
 
 DEFAULT_TITLE = 'Новый чат'
@@ -97,7 +97,8 @@ class ChatStorage:
         chat_id: UUID,
         turn_id: UUID,
         content: str,
-        answer: str,
+        reply: Reply,
+        group: str | None,
         revision: int,
     ) -> tuple[Chat, ChatTurn]:
         """Save the answered turn and free the chat, unless the chat has moved on."""
@@ -112,18 +113,24 @@ class ChatStorage:
                     409, 'chat_changed', 'В чате появилось новое сообщение. Повторите отправку.'
                 )
 
+            now = datetime.now(UTC)
             turn = ChatTurn(
                 chat_id=chat_id,
                 id=turn_id,
                 position=revision + 1,
                 user_content=content,
-                assistant_content=answer,
+                assistant_content=reply.content,
+                created_at=now,
+                answer_model=reply.model,
+                route_reason=reply.route_reason,
+                is_fallback=reply.is_fallback,
+                experiment_group=group,
             )
             self.session.add(turn)
             if revision == 0 and chat.title == DEFAULT_TITLE:
                 chat.title = ' '.join(content.split())[:80]
             chat.revision = turn.position
-            chat.updated_at = datetime.now(UTC)
+            chat.updated_at = now
             chat.pending_turn_id = None
             chat.pending_until = None
         return chat, turn

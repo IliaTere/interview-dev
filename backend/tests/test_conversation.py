@@ -6,15 +6,13 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from helpers import add_turns, open_chat, run_sql
+from helpers import add_turns, open_chat, run_sql, use_service
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from controllers.chat import get_chat_service
 from db import create_engine
-from main import app
 from models import Chat, ChatTurn
-from services.chat import ChatService, ChatServiceError
+from services.chat import ChatService, ChatServiceError, Reply
 from services.chat_storage import ChatStorage
 from services.memory import TAIL_LIMIT, Turn, estimate_tokens, turn_tokens
 
@@ -28,15 +26,11 @@ class BlockingService(ChatService):
         self.entered = threading.Event()
         self.release = threading.Event()
 
-    async def generate_reply(self, context: list[dict[str, str]]) -> str:
+    async def generate_reply(self, context: list[dict[str, str]], **_) -> Reply:
         self.calls += 1
         self.entered.set()
         await asyncio.to_thread(self.release.wait, 5)
-        return 'Ответ'
-
-
-def use_service(service: ChatService) -> None:
-    app.dependency_overrides[get_chat_service] = lambda: service
+        return Reply('Ответ', 'test-model', 'disabled')
 
 
 def new_turn(content: str) -> dict[str, str]:
@@ -104,7 +98,7 @@ def test_failed_reply_releases_chat(client):
     url = f'/api/chats/{open_chat(api, suffix)}/messages'
 
     class FailingService(ChatService):
-        async def generate_reply(self, context: list[dict[str, str]]) -> str:
+        async def generate_reply(self, context: list[dict[str, str]], **_) -> Reply:
             raise ChatServiceError(503, 'chad_unavailable', 'Попробуйте ещё раз.')
 
     use_service(FailingService())
@@ -168,13 +162,13 @@ class SpyService(ChatService):
         self.summarized: list[list[Turn]] = []
         self.contexts: list[list[dict[str, str]]] = []
 
-    async def summarize(self, previous: str | None, turns: list[Turn]) -> str | None:
+    async def summarize(self, previous: str | None, turns: list[Turn], **_) -> str | None:
         self.summarized.append(turns)
         return self.summary
 
-    async def generate_reply(self, context: list[dict[str, str]]) -> str:
+    async def generate_reply(self, context: list[dict[str, str]], **_) -> Reply:
         self.contexts.append(context)
-        return 'Ответ'
+        return Reply('Ответ', 'test-model', 'disabled')
 
 
 def saved_summary(chat_id: str) -> tuple[str | None, int]:
@@ -228,7 +222,7 @@ def test_summary_survives_failed_answer(client):
     add_turns(chat_id, count=7, tokens=2000)
 
     class FailingAnswer(SpyService):
-        async def generate_reply(self, context: list[dict[str, str]]) -> str:
+        async def generate_reply(self, context: list[dict[str, str]], **_) -> Reply:
             raise ChatServiceError(503, 'chad_unavailable', 'Попробуйте ещё раз.')
 
     use_service(FailingAnswer())

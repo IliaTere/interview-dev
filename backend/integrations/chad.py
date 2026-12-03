@@ -8,8 +8,20 @@ import httpx
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class Usage:
+    """Tokens billed for one call; `cached_tokens` are a part of `prompt_tokens`."""
+
+    prompt_tokens: int
+    cached_tokens: int
+    completion_tokens: int
+
+
 class ChadClientError(Exception):
     """Base error raised when calling the Chad API fails."""
+
+    # Set when the call was billed although its answer is unusable.
+    usage: Usage | None = None
 
 
 class ChadAuthError(ChadClientError):
@@ -38,15 +50,6 @@ class ChadUnavailableError(ChadClientError):
 
 class ChadTimeoutError(ChadUnavailableError):
     """Timeout waiting for response from Chad API."""
-
-
-@dataclass(frozen=True)
-class Usage:
-    """Tokens billed for one call; `cached_tokens` are a part of `prompt_tokens`."""
-
-    prompt_tokens: int
-    cached_tokens: int
-    completion_tokens: int
 
 
 @dataclass(frozen=True)
@@ -164,7 +167,12 @@ class ChadClient:
             logger.warning('Chad API returned non-JSON 200 response')
             raise ChadUnavailableError('Invalid JSON received from Chad API.') from exc
 
-        return Completion(_extract_reply_content(payload), _extract_usage(payload))
+        usage = _extract_usage(payload)
+        try:
+            return Completion(_extract_reply_content(payload), usage)
+        except ChadUnavailableError as exc:
+            exc.usage = usage
+            raise
 
     def _raise_for_error_status(self, response: httpx.Response) -> None:
         status_code = response.status_code

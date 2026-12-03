@@ -58,7 +58,7 @@ def test_persistent_history_retries_and_owner_isolation(client):
     url = f'/api/chats/{chat_id}'
     turn = {'id': str(uuid4()), 'content': 'Первый вопрос'}
 
-    async def unavailable(*_):
+    async def unavailable(*_, **__):
         raise ChatServiceError(503, 'chad_unavailable', 'Попробуйте ещё раз.')
 
     service = ChatService()
