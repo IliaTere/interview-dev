@@ -14,7 +14,7 @@ from db import create_engine
 from models import Chat, ChatTurn
 from services.chat import ChatService, ChatServiceError, Reply
 from services.chat_storage import ChatStorage
-from services.memory import TAIL_LIMIT, Turn, estimate_tokens, turn_tokens
+from services.memory import SUMMARY_RETRY_TURNS, TAIL_LIMIT, Turn, estimate_tokens, turn_tokens
 
 
 class BlockingService(ChatService):
@@ -214,6 +214,23 @@ def test_failed_summary_does_not_block_answer(client):
 
     assert saved_summary(chat_id) == (None, 0)
     assert history_tokens(service.contexts[0]) == TAIL_LIMIT
+
+
+def test_failed_summary_is_not_retried_on_every_message(client):
+    api, suffix = client
+    chat_id = open_chat(api, suffix)
+    add_turns(chat_id, count=7, tokens=2000)
+    service = SpyService(summary=None)
+    use_service(service)
+
+    attempts = []
+    for _ in range(SUMMARY_RETRY_TURNS + 1):
+        response = api.post(f'/api/chats/{chat_id}/messages', json=new_turn('Вопрос'))
+        assert response.status_code == 200
+        attempts.append(len(service.summarized))
+
+    assert attempts == [1] * SUMMARY_RETRY_TURNS + [2]
+    assert all(history_tokens(context) <= TAIL_LIMIT for context in service.contexts)
 
 
 def test_summary_survives_failed_answer(client):

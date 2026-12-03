@@ -20,6 +20,7 @@ class Reservation:
     revision: int
     summary: str | None
     summary_until: int
+    summary_retry_revision: int
     turns: list[Turn]  # Only turns that the summary does not cover.
 
 
@@ -88,6 +89,7 @@ class ChatStorage:
                 revision=chat.revision,
                 summary=chat.summary,
                 summary_until=chat.summary_until_position,
+                summary_retry_revision=chat.summary_retry_revision,
                 turns=turns,
             )
 
@@ -155,6 +157,14 @@ class ChatStorage:
                 .values(summary=summary, summary_until_position=until)
             )
         return result.rowcount == 1
+
+    async def postpone_summary(self, chat_id: UUID, retry_revision: int) -> None:
+        async with self.session.begin():
+            await self.session.execute(
+                update(Chat)
+                .where(Chat.id == chat_id)
+                .values(summary_retry_revision=retry_revision)
+            )
 
     async def rate(
         self, owner_id: UUID, chat_id: UUID, turn_id: UUID, rating: int | None

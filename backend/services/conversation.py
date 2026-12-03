@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from models import Chat, ChatTurn
 from services.chat import ChatService, ChatServiceError
 from services.chat_storage import ChatStorage, Reservation
-from services.memory import Turn, build_context, turns_to_compress
+from services.memory import SUMMARY_RETRY_TURNS, Turn, build_context, turns_to_compress
 from services.model_calls import CallRecord, ModelCallRecorder, OnCall
 
 logger = logging.getLogger(__name__)
@@ -59,11 +59,15 @@ class ConversationService:
     ) -> tuple[str | None, list[Turn]]:
         """Move old turns into the summary when needed; on failure keep what we had."""
         unchanged = reservation.summary, reservation.turns
+        if reservation.revision < reservation.summary_retry_revision:
+            return unchanged
         batch = turns_to_compress(reservation.turns)
         if not batch:
             return unchanged
         summary = await service.summarize(reservation.summary, batch, on_call=on_call)
         if summary is None:
+            retry_revision = reservation.revision + SUMMARY_RETRY_TURNS
+            await self._storage.postpone_summary(chat_id, retry_revision)
             return unchanged
         # Saved before the answer, so paid work is not lost if the answer fails.
         is_saved = await self._storage.save_summary(

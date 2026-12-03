@@ -10,6 +10,8 @@ TAIL_LIMIT = 12_000
 # leaves the start of the context unchanged between compressions, so provider caching works.
 TAIL_TARGET = 4_000
 SUMMARY_INPUT_LIMIT = 30_000
+# After a failed summary the chat skips this many turns before paying and waiting for another.
+SUMMARY_RETRY_TURNS = 5
 # Russian text takes about 2 characters per token on the greediest model we use, so this
 # overestimates rather than underestimates and needs no vendor-specific tokenizer.
 CHARS_PER_TOKEN = 2

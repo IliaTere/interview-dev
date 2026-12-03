@@ -51,6 +51,8 @@ class Chat(Base):
     # Summary covers turns up to and including this position; the turns themselves stay.
     summary: Mapped[str | None] = mapped_column(Text)
     summary_until_position: Mapped[int] = mapped_column(server_default='0')
+    # After a failed summary: the revision from which it may be tried again.
+    summary_retry_revision: Mapped[int] = mapped_column(server_default='0')
     # Lease of the turn being answered now; an expired lease is free to take.
     pending_turn_id: Mapped[UUID | None]
     pending_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
