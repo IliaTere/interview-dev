@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
+import { ChatApiError } from '@/api';
 import type { ChatMessage } from '@/api';
+import type { savedChats, SavedMessage } from '@/api/chats';
 import { ChatStore } from './ChatStore';
 
 describe('ChatStore', () => {
@@ -143,7 +145,7 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
     send: async (_chatId: string, id: string) => {
       sends.push(id);
       if (sends.length === 1) throw new Error('Ответ на отправку потерян');
-      return detail;
+      return { ...detail, position: 1 };
     },
   };
   const store = new ChatStore(undefined, storage);
@@ -237,6 +239,7 @@ describe('ChatStore sliding window memory', () => {
         sentLimits.push(memoryLimit);
         return {
           chat,
+          position: 1,
           messages: [
             { id: 'u1', role: 'user' as const, content },
             { id: 'a1', role: 'assistant' as const, content: 'Ок' },
@@ -257,5 +260,111 @@ describe('ChatStore sliding window memory', () => {
     await store.sendMessage();
 
     expect(sentLimits).toEqual([4]);
+  });
+});
+
+describe('ChatStore with a chat open in several tabs', () => {
+  const chat = { id: 'chat-1', title: 'Чат', updated_at: '2026-11-26T12:00:00Z' };
+
+  function savedTurn(position: number): SavedMessage[] {
+    return [
+      { id: `${position}-user`, role: 'user', content: `Вопрос ${position}` },
+      { id: `${position}-assistant`, role: 'assistant', content: `Ответ ${position}` },
+    ];
+  }
+
+  function fakeStorage(overrides: Partial<typeof savedChats>): typeof savedChats {
+    return {
+      list: async () => [chat],
+      get: async () => ({ chat, messages: [] }),
+      rename: async () => chat,
+      delete: async () => {},
+      create: async () => chat,
+      send: async () => ({ chat, position: 1, messages: savedTurn(1) }),
+      ...overrides,
+    };
+  }
+
+  async function send(store: ChatStore, content: string): Promise<void> {
+    store.setInput(content);
+    await store.sendMessage();
+  }
+
+  test('appends the new turn when position is next', async () => {
+    let reloads = 0;
+    let position = 0;
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => { reloads += 1; return { chat, messages: [] }; },
+      send: async () => { position += 1; return { chat, position, messages: savedTurn(position) }; },
+    }));
+
+    await send(store, 'Вопрос 1');
+    await send(store, 'Вопрос 2');
+
+    expect(store.messages).toEqual([...savedTurn(1), ...savedTurn(2)]);
+    expect(reloads).toBe(0);
+  });
+
+  test('reloads chat when another tab added turns', async () => {
+    const full = [...savedTurn(1), ...savedTurn(2), ...savedTurn(3)];
+    let reloads = 0;
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => { reloads += 1; return { chat, messages: full }; },
+      send: async () => ({ chat, position: 3, messages: savedTurn(3) }),
+    }));
+
+    await send(store, 'Вопрос 3');
+
+    expect(reloads).toBe(1);
+    expect(store.messages).toEqual(full);
+    expect(store.input).toBe('');
+  });
+
+  test('keeps input and refreshes history when chat is busy', async () => {
+    const ids: string[] = [];
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => ({ chat, messages: savedTurn(1) }),
+      send: async (_chatId, id) => {
+        ids.push(id);
+        if (ids.length === 1) throw new ChatApiError('Чат занят', 409, 'chat_busy');
+        return { chat, position: 2, messages: savedTurn(2) };
+      },
+    }));
+
+    await send(store, 'Вопрос 2');
+
+    expect(store.input).toBe('Вопрос 2');
+    expect(store.error).toBe('Чат занят');
+    expect(store.messages).toEqual(savedTurn(1));
+
+    await store.sendMessage();
+
+    expect(ids[1]).toBe(ids[0]);
+    expect(store.messages).toEqual([...savedTurn(1), ...savedTurn(2)]);
+  });
+
+  test('keeps the conflict error when refreshing history also fails', async () => {
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => { throw new Error('Нет сети'); },
+      send: async () => { throw new ChatApiError('Чат изменился', 409, 'chat_changed'); },
+    }));
+
+    await send(store, 'Вопрос');
+
+    expect(store.error).toBe('Чат изменился');
+    expect(store.input).toBe('Вопрос');
+  });
+
+  test('does not offer resend when reload fails after a saved turn', async () => {
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => { throw new Error('Нет сети'); },
+      send: async () => ({ chat, position: 3, messages: savedTurn(3) }),
+    }));
+
+    await send(store, 'Вопрос 3');
+
+    expect(store.input).toBe('');
+    expect(store.error).toBeNull();
+    expect(store.navigationError).toBe('Нет сети');
   });
 });

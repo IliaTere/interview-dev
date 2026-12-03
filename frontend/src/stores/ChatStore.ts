@@ -2,7 +2,7 @@ import { makeAutoObservable, runInAction } from 'mobx';
 
 import { ChatApiError, sendChatMessage } from '@/api';
 import type { ChatMessage } from '@/api';
-import type { ChatDetail, ChatSummary, savedChats } from '@/api/chats';
+import type { ChatDetail, ChatSummary, savedChats, SentTurn } from '@/api/chats';
 
 export interface UiChatMessage extends ChatMessage {
   id: string;
@@ -18,6 +18,12 @@ const MEMORY_LIMIT_STORAGE_KEY = 'interview-chat:memory-limit';
 function clampMemoryLimit(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_MEMORY_LIMIT;
   return Math.min(MAX_MEMORY_LIMIT, Math.max(MIN_MEMORY_LIMIT, Math.round(value)));
+}
+
+function isConflict(error: unknown): boolean {
+  return (
+    error instanceof ChatApiError && (error.code === 'chat_busy' || error.code === 'chat_changed')
+  );
 }
 
 export class ChatStore {
@@ -183,11 +189,8 @@ export class ChatStore {
     try {
       if (this.storage) {
         const chatId = await this.ensureChat(this.storage);
-        const detail = await this.storage.send(chatId, turnId, content, this.memoryLimit);
-        runInAction(() => {
-          this.messages = detail.messages;
-          this.updateChat(detail.chat);
-        });
+        const sent = await this.storage.send(chatId, turnId, content, this.memoryLimit);
+        await this.showSentTurn(this.storage, sent);
       } else {
         const history = [...this.messages, userMessage]
           .slice(-this.memoryLimit)
@@ -202,11 +205,40 @@ export class ChatStore {
         this.input = content;
         this.error = this.describeError(err, 'Не удалось получить ответ. Попробуйте ещё раз.');
       });
+      if (isConflict(err)) await this.refreshAfterConflict();
     } finally {
       runInAction(() => {
         this.pendingMessage = null;
         this.isLoading = false;
       });
+    }
+  }
+
+  private async showSentTurn(storage: typeof savedChats, sent: SentTurn): Promise<void> {
+    const isNext = sent.position === this.messages.length / 2 + 1;
+    runInAction(() => {
+      this.updateChat(sent.chat);
+      if (isNext) this.messages = [...this.messages, ...sent.messages];
+    });
+    if (isNext) return;
+    try {
+      const detail = await storage.get(sent.chat.id);
+      runInAction(() => { this.messages = detail.messages; });
+    } catch (err) {
+      // The turn itself is saved, so this is a loading problem and not a reason to resend.
+      runInAction(() => {
+        this.navigationError = this.describeError(err, 'Не удалось обновить чат.');
+      });
+    }
+  }
+
+  private async refreshAfterConflict(): Promise<void> {
+    if (!this.storage || !this.activeChatId) return;
+    try {
+      const detail = await this.storage.get(this.activeChatId);
+      runInAction(() => { this.messages = detail.messages; });
+    } catch {
+      // The conflict itself is already shown; a retry will detect missed turns again.
     }
   }
 

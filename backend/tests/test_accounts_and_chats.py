@@ -76,7 +76,7 @@ def test_persistent_history_retries_and_owner_isolation(client):
     assert api.post(f'{url}/messages', json={**turn, 'content': 'Другой'}).status_code == 409
     second = api.post(f'{url}/messages', json={'id': str(uuid4()), 'content': 'Уточнение'})
     assert second.status_code == 200, second.text
-    messages = second.json()['messages']
+    messages = api.get(url).json()['messages']
     assert [message['role'] for message in messages] == ['user', 'assistant'] * 2
     assert 'предыдущий вопрос' in messages[-1]['content'].lower()
     assert 'Первый вопрос' in messages[-1]['content']
@@ -131,7 +131,6 @@ def test_saved_chat_applies_sliding_window_while_keeping_full_history(client):
         {'role': 'user', 'content': 'Что ты помнишь?'},
     ]
     assert seen_contexts[3] == [{'role': 'user', 'content': 'Без истории'}]
-    assert len(r4.json()['messages']) == 8
     assert len(api.get(f'/api/chats/{chat_id}').json()['messages']) == 8
     invalid = api.post(url, json={'id': str(uuid4()), 'content': 'Ок', 'memory_limit': 0})
     assert invalid.status_code == 422

@@ -16,6 +16,13 @@ export interface ChatDetail {
   messages: SavedMessage[];
 }
 
+/** Only the new turn: a gap in `position` means another tab has added turns in between. */
+export interface SentTurn {
+  chat: ChatSummary;
+  position: number;
+  messages: SavedMessage[];
+}
+
 export const savedChats = {
   list: () => apiRequest<ChatSummary[]>('/api/chats'),
   create: (id: string) => apiRequest<ChatSummary>('/api/chats', jsonRequest('POST', { id })),
@@ -24,7 +31,7 @@ export const savedChats = {
     apiRequest<ChatSummary>(`/api/chats/${id}`, jsonRequest('PATCH', { title })),
   delete: (id: string) => apiRequest<void>(`/api/chats/${id}`, { method: 'DELETE' }),
   send: (chatId: string, id: string, content: string, memoryLimit?: number) =>
-    apiRequest<ChatDetail>(
+    apiRequest<SentTurn>(
       `/api/chats/${chatId}/messages`,
       jsonRequest(
         'POST',

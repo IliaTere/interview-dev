@@ -140,3 +140,16 @@ def test_chat_deleted_during_reply_returns_404(client):
     assert first.result().status_code == 404
     assert first.result().json()['code'] == 'chat_not_found'
     assert run_sql(select(ChatTurn.id).where(ChatTurn.chat_id == UUID(chat_id))) == []
+
+
+def test_send_returns_only_new_turn(client):
+    api, suffix = client
+    chat_url = f'/api/chats/{open_chat(api, suffix)}'
+    api.post(f'{chat_url}/messages', json=new_turn('Первый'))
+
+    second = api.post(f'{chat_url}/messages', json=new_turn('Второй')).json()
+
+    assert second['position'] == 2
+    assert [message['role'] for message in second['messages']] == ['user', 'assistant']
+    assert second['messages'][0]['content'] == 'Второй'
+    assert len(api.get(chat_url).json()['messages']) == 4

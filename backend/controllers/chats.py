@@ -42,6 +42,14 @@ class ChatDetail(BaseModel):
     messages: list[SavedMessage]
 
 
+class SentTurn(BaseModel):
+    """Only the new turn; a gap in `position` tells the client to reload the chat."""
+
+    chat: ChatSummary
+    position: int
+    messages: list[SavedMessage]
+
+
 class NewChat(BaseModel):
     id: UUID = Field(default_factory=uuid4)
 
@@ -72,17 +80,15 @@ class SendTurn(BaseModel):
     )
 
 
+def _turn_messages(turn: ChatTurn) -> list[SavedMessage]:
+    return [
+        SavedMessage(id=f'{turn.id}-user', role='user', content=turn.user_content),
+        SavedMessage(id=f'{turn.id}-assistant', role='assistant', content=turn.assistant_content),
+    ]
+
+
 def _detail(chat: Chat, turns: list[ChatTurn]) -> ChatDetail:
-    messages = []
-    for turn in turns:
-        messages.extend(
-            (
-                SavedMessage(id=f'{turn.id}-user', role='user', content=turn.user_content),
-                SavedMessage(
-                    id=f'{turn.id}-assistant', role='assistant', content=turn.assistant_content
-                ),
-            )
-        )
+    messages = [message for turn in turns for message in _turn_messages(turn)]
     return ChatDetail(chat=ChatSummary.model_validate(chat), messages=messages)
 
 
@@ -130,11 +136,10 @@ async def send_message(
     chat_id: UUID,
     payload: SendTurn,
     owner: Owner,
-    storage: FromDishka[ChatStorage],
     conversations: FromDishka[ConversationService],
     service: Annotated[ChatService, Depends(get_chat_service)],
-) -> ChatDetail:
-    await conversations.send(
+) -> SentTurn:
+    chat, turn = await conversations.send(
         owner,
         chat_id,
         payload.id,
@@ -142,4 +147,8 @@ async def send_message(
         service,
         memory_limit=payload.memory_limit,
     )
-    return _detail(*await storage.get(owner, chat_id))
+    return SentTurn(
+        chat=ChatSummary.model_validate(chat),
+        position=turn.position,
+        messages=_turn_messages(turn),
+    )
