@@ -6,6 +6,10 @@ Message = dict[str, str]
 
 # Estimated tokens of recent history sent to the model as is.
 TAIL_LIMIT = 12_000
+# Compression starts above TAIL_LIMIT and goes down to TAIL_TARGET. The gap keeps it rare and
+# leaves the start of the context unchanged between compressions, so provider caching works.
+TAIL_TARGET = 4_000
+SUMMARY_INPUT_LIMIT = 30_000
 # Russian text takes about 2 characters per token on the greediest model we use, so this
 # overestimates rather than underestimates and needs no vendor-specific tokenizer.
 CHARS_PER_TOKEN = 2
@@ -36,6 +40,27 @@ def turn_tokens(turn: Turn) -> int:
 def select_recent(turns: list[Turn], limit: int = TAIL_LIMIT) -> list[Turn]:
     """Newest whole turns that fit the limit; the last turn is always kept."""
     return turns[_recent_start([turn_tokens(turn) for turn in turns], limit) :]
+
+
+def turns_to_compress(turns: list[Turn]) -> list[Turn]:
+    """Oldest turns to move into the summary now; empty while the history is short enough.
+
+    The last turn always stays. One call takes a limited batch, so a chat that was already
+    huge before this feature catches up over several messages.
+    """
+    remaining = sum(turn_tokens(turn) for turn in turns)
+    if remaining <= TAIL_LIMIT:
+        return []
+    batch: list[Turn] = []
+    batch_tokens = 0
+    for turn in turns[:-1]:
+        size = turn_tokens(turn)
+        if remaining <= TAIL_TARGET or (batch and batch_tokens + size > SUMMARY_INPUT_LIMIT):
+            break
+        batch.append(turn)
+        batch_tokens += size
+        remaining -= size
+    return batch
 
 
 def build_context(summary: str | None, turns: list[Turn], content: str) -> list[Message]:

@@ -18,7 +18,9 @@ class Reservation:
     """What a turn needs to know about the chat it has just reserved."""
 
     revision: int
-    turns: list[Turn]
+    summary: str | None
+    summary_until: int
+    turns: list[Turn]  # Only turns that the summary does not cover.
 
 
 class ChatStorage:
@@ -80,9 +82,14 @@ class ChatStorage:
             chat.pending_until = now + timedelta(seconds=lease_seconds)
             turns = [
                 Turn(turn.position, turn.user_content, turn.assistant_content)
-                for turn in await self._history(chat_id)
+                for turn in await self._history(chat_id, after=chat.summary_until_position)
             ]
-            return Reservation(revision=chat.revision, turns=turns)
+            return Reservation(
+                revision=chat.revision,
+                summary=chat.summary,
+                summary_until=chat.summary_until_position,
+                turns=turns,
+            )
 
     async def finish_turn(
         self,
@@ -130,6 +137,18 @@ class ChatStorage:
                 .values(pending_turn_id=None, pending_until=None)
             )
 
+    async def save_summary(
+        self, chat_id: UUID, previous_until: int, until: int, summary: str
+    ) -> bool:
+        """Store a new summary unless another request has already moved its boundary."""
+        async with self.session.begin():
+            result = await self.session.execute(
+                update(Chat)
+                .where(Chat.id == chat_id, Chat.summary_until_position == previous_until)
+                .values(summary=summary, summary_until_position=until)
+            )
+        return result.rowcount == 1
+
     async def _owned_chat(self, owner_id: UUID, chat_id: UUID, *, lock: bool = False) -> Chat:
         statement = select(Chat).where(
             Chat.id == chat_id, Chat.owner_id == owner_id, Chat.deleted_at.is_(None)
@@ -141,9 +160,11 @@ class ChatStorage:
             raise ChatServiceError(404, 'chat_not_found', 'Чат не найден.')
         return chat
 
-    async def _history(self, chat_id: UUID) -> list[ChatTurn]:
+    async def _history(self, chat_id: UUID, after: int = 0) -> list[ChatTurn]:
         rows = await self.session.scalars(
-            select(ChatTurn).where(ChatTurn.chat_id == chat_id).order_by(ChatTurn.position)
+            select(ChatTurn)
+            .where(ChatTurn.chat_id == chat_id, ChatTurn.position > after)
+            .order_by(ChatTurn.position)
         )
         return list(rows)
 

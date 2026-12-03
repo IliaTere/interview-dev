@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -9,7 +10,7 @@ from controllers.chat import get_chat_service
 from integrations.chad import ChadClient
 from main import app
 from services.chat import ChatService
-from services.memory import TAIL_LIMIT, estimate_tokens
+from services.memory import TAIL_LIMIT, Turn, estimate_tokens
 
 
 @pytest.fixture
@@ -119,19 +120,19 @@ def test_invalid_chat_mode_returns_configuration_error(
     assert 'CHAT_MODE' in body['detail']
 
 
-def _override_chad_service(transport: httpx.AsyncBaseTransport) -> None:
+def _override_chad_service(
+    transport: httpx.AsyncBaseTransport, *, timeout_seconds: float = 10.0
+) -> None:
     settings = Settings(
         chat_mode='chad',
         chad_api_key='sk-chad-secret-test',
         chad_model='gpt-6.2-sol',
         chad_api_base_url='https://ask.chadgpt.ru/api/v1',
-        chad_timeout_seconds=10.0,
+        chad_timeout_seconds=timeout_seconds,
     )
     chad_client = ChadClient(
         api_key=settings.chad_api_key,
-        model=settings.chad_model,
         base_url=settings.chad_api_base_url,
-        timeout_seconds=settings.chad_timeout_seconds,
         transport=transport,
     )
     service = ChatService(settings=settings, chad_client=chad_client)
@@ -317,3 +318,78 @@ def test_too_long_guest_message_is_rejected(
 
     assert resp.status_code == 422
     assert resp.json()['code'] == 'validation_error'
+
+
+def test_context_overflow_is_not_reported_as_outage(client: TestClient) -> None:
+    error = {'type': 'invalid_request_error', 'code': 'context_length_exceeded'}
+    _override_chad_service(
+        httpx.MockTransport(lambda _: httpx.Response(400, json={'error': error}))
+    )
+
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]})
+
+    assert resp.status_code == 413
+    assert resp.json()['code'] == 'context_too_long'
+
+
+def test_timeout_limits_whole_call_and_not_only_silence(client: TestClient) -> None:
+    async def slow_handler(_: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(1)
+        return httpx.Response(200, json={'choices': [{'message': {'content': 'Поздно'}}]})
+
+    _override_chad_service(httpx.MockTransport(slow_handler), timeout_seconds=0.05)
+
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]})
+
+    assert resp.status_code == 504
+    assert resp.json()['code'] == 'chad_timeout'
+
+
+def _summary_service(handler, fast_model: str = 'fast') -> ChatService:
+    settings = Settings(
+        chat_mode='chad',
+        chad_api_key='key',
+        chad_model='strong',
+        chad_api_base_url='https://chad.test',
+        chad_timeout_seconds=10.0,
+        chad_fast_model=fast_model,
+    )
+    client = ChadClient(api_key='key', transport=httpx.MockTransport(handler))
+    return ChatService(settings=settings, chad_client=client)
+
+
+@pytest.mark.parametrize(('fast_model', 'expected'), [('fast', 'fast'), ('', 'strong')])
+async def test_summary_uses_fast_model_when_configured(fast_model: str, expected: str) -> None:
+    models = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        models.append(json.loads(request.content)['model'])
+        return httpx.Response(200, json={'choices': [{'message': {'content': ' Зовут Илья '}}]})
+
+    service = _summary_service(handler, fast_model)
+
+    assert await service.summarize(None, [Turn(1, 'Я Илья', 'Привет')]) == 'Зовут Илья'
+    assert models == [expected]
+
+
+async def test_failed_summary_returns_none() -> None:
+    service = _summary_service(lambda _: httpx.Response(500, json={}))
+    assert await service.summarize(None, [Turn(1, 'Я Илья', 'Привет')]) is None
+
+
+def test_rejected_request_does_not_suggest_plain_retry(client: TestClient) -> None:
+    # Real Chad answer to a request of about a million tokens, recorded on 2026-12-03.
+    error = {
+        'message': 'Upstream request failed with status 400.',
+        'type': 'invalid_request_error',
+        'param': None,
+        'code': None,
+    }
+    _override_chad_service(
+        httpx.MockTransport(lambda _: httpx.Response(400, json={'error': error}))
+    )
+
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]})
+
+    assert resp.status_code == 422
+    assert resp.json()['code'] == 'request_rejected'

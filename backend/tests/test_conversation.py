@@ -6,13 +6,17 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from helpers import open_chat, run_sql
+from helpers import add_turns, open_chat, run_sql
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from controllers.chat import get_chat_service
+from db import create_engine
 from main import app
 from models import Chat, ChatTurn
 from services.chat import ChatService, ChatServiceError
+from services.chat_storage import ChatStorage
+from services.memory import TAIL_LIMIT, Turn, estimate_tokens, turn_tokens
 
 
 class BlockingService(ChatService):
@@ -153,3 +157,110 @@ def test_send_returns_only_new_turn(client):
     assert [message['role'] for message in second['messages']] == ['user', 'assistant']
     assert second['messages'][0]['content'] == 'Второй'
     assert len(api.get(chat_url).json()['messages']) == 4
+
+
+class SpyService(ChatService):
+    """Record what the model would see; `summary=None` imitates a failed summary."""
+
+    def __init__(self, summary: str | None = 'Сводка: зовут Илья') -> None:
+        super().__init__()
+        self.summary = summary
+        self.summarized: list[list[Turn]] = []
+        self.contexts: list[list[dict[str, str]]] = []
+
+    async def summarize(self, previous: str | None, turns: list[Turn]) -> str | None:
+        self.summarized.append(turns)
+        return self.summary
+
+    async def generate_reply(self, context: list[dict[str, str]]) -> str:
+        self.contexts.append(context)
+        return 'Ответ'
+
+
+def saved_summary(chat_id: str) -> tuple[str | None, int]:
+    statement = select(Chat.summary, Chat.summary_until_position).where(Chat.id == UUID(chat_id))
+    return tuple(run_sql(statement)[0])
+
+
+def history_tokens(context: list[dict[str, str]]) -> int:
+    history = [item for item in context[:-1] if item['role'] != 'system']
+    return sum(estimate_tokens(item['content']) for item in history)
+
+
+def test_long_chat_is_summarized_once_and_history_kept(client):
+    api, suffix = client
+    chat_id = open_chat(api, suffix)
+    add_turns(chat_id, count=7, tokens=2000)
+    service = SpyService()
+    use_service(service)
+    url = f'/api/chats/{chat_id}'
+
+    assert api.post(f'{url}/messages', json=new_turn('Первый')).status_code == 200
+
+    assert [turn.position for turn in service.summarized[0]] == [1, 2, 3, 4, 5]
+    assert saved_summary(chat_id) == ('Сводка: зовут Илья', 5)
+    assert service.contexts[0][0]['role'] == 'system'
+    assert history_tokens(service.contexts[0]) == 4000
+    assert len(api.get(url).json()['messages']) == 16
+
+    assert api.post(f'{url}/messages', json=new_turn('Второй')).status_code == 200
+
+    assert len(service.summarized) == 1
+    assert 'Сводка: зовут Илья' in service.contexts[1][0]['content']
+
+
+def test_failed_summary_does_not_block_answer(client):
+    api, suffix = client
+    chat_id = open_chat(api, suffix)
+    add_turns(chat_id, count=7, tokens=2000)
+    service = SpyService(summary=None)
+    use_service(service)
+
+    assert api.post(f'/api/chats/{chat_id}/messages', json=new_turn('Вопрос')).status_code == 200
+
+    assert saved_summary(chat_id) == (None, 0)
+    assert history_tokens(service.contexts[0]) == TAIL_LIMIT
+
+
+def test_summary_survives_failed_answer(client):
+    api, suffix = client
+    chat_id = open_chat(api, suffix)
+    add_turns(chat_id, count=7, tokens=2000)
+
+    class FailingAnswer(SpyService):
+        async def generate_reply(self, context: list[dict[str, str]]) -> str:
+            raise ChatServiceError(503, 'chad_unavailable', 'Попробуйте ещё раз.')
+
+    use_service(FailingAnswer())
+
+    assert api.post(f'/api/chats/{chat_id}/messages', json=new_turn('Вопрос')).status_code == 503
+    assert saved_summary(chat_id) == ('Сводка: зовут Илья', 5)
+
+
+def test_old_huge_chat_has_bounded_context(client):
+    api, suffix = client
+    chat_id = open_chat(api, suffix)
+    add_turns(chat_id, count=300, tokens=1000)
+    service = SpyService()
+    use_service(service)
+
+    assert api.post(f'/api/chats/{chat_id}/messages', json=new_turn('Вопрос')).status_code == 200
+
+    assert sum(turn_tokens(turn) for turn in service.summarized[0]) == 30_000
+    assert history_tokens(service.contexts[0]) == TAIL_LIMIT
+
+
+def test_stale_summary_is_not_saved(client):
+    api, suffix = client
+    chat_id = open_chat(api, suffix)
+
+    async def save() -> bool:
+        engine = create_engine()
+        try:
+            async with AsyncSession(engine) as session:
+                return await ChatStorage(session).save_summary(UUID(chat_id), 3, 5, 'Поздно')
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(save()) is False
+    assert saved_summary(chat_id) == (None, 0)

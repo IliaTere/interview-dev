@@ -4,6 +4,7 @@ from services.memory import (
     build_context,
     estimate_tokens,
     select_recent,
+    turns_to_compress,
     window_messages,
 )
 
@@ -81,3 +82,26 @@ def test_window_cuts_long_history_between_pairs():
 def test_window_keeps_whole_current_message():
     current = user('в' * 50_000)
     assert window_messages([user('Раз'), assistant('Два'), current])[-1] == current
+
+
+def test_nothing_to_compress_at_limit():
+    assert turns_to_compress([turn(1, 6000), turn(2, 6000)]) == []
+
+
+def test_compresses_oldest_until_target_remains():
+    turns = [turn(position, 2000) for position in range(1, 8)]
+    assert positions(turns_to_compress(turns)) == [1, 2, 3, 4, 5]
+
+
+def test_last_turn_is_never_compressed():
+    assert turns_to_compress([turn(1, 20_000)]) == []
+    assert positions(turns_to_compress([turn(1), turn(2, 20_000)])) == [1]
+
+
+def test_compression_input_is_limited():
+    turns = [turn(position, 10_000) for position in range(1, 10)]
+    assert positions(turns_to_compress(turns)) == [1, 2, 3]
+
+
+def test_oversized_turn_is_compressed_alone():
+    assert positions(turns_to_compress([turn(1, 40_000), turn(2, 100), turn(3, 100)])) == [1]

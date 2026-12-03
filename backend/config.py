@@ -20,6 +20,7 @@ class Settings:
     chad_model: str
     chad_api_base_url: str
     chad_timeout_seconds: float
+    chad_fast_model: str = ''
 
     @property
     def turn_lease_seconds(self) -> float:
@@ -75,4 +76,5 @@ def load_settings() -> Settings:
         chad_model=chad_model,
         chad_api_base_url=chad_api_base_url,
         chad_timeout_seconds=chad_timeout_seconds,
+        chad_fast_model=os.environ.get('CHAD_FAST_MODEL', '').strip(),
     )

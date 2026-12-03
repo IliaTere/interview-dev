@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from models import Chat, ChatTurn
 from services.chat import ChatService, ChatServiceError
 from services.chat_storage import ChatStorage, Reservation
-from services.memory import build_context
+from services.memory import Message, Turn, build_context, turns_to_compress
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,8 @@ class ConversationService:
         if not isinstance(started, Reservation):
             return started
         try:
-            answer = await self._answer(started, content, service)
+            summary, turns = await self._remember(chat_id, started, service)
+            answer = await self._answer(build_context(summary, turns, content), service)
             return await self._storage.finish_turn(
                 owner_id, chat_id, turn_id, content, answer, started.revision
             )
@@ -43,8 +44,24 @@ class ConversationService:
             await self._release(chat_id, turn_id)
             raise
 
-    async def _answer(self, reservation: Reservation, content: str, service: ChatService) -> str:
-        context = build_context(None, reservation.turns, content)
+    async def _remember(
+        self, chat_id: UUID, reservation: Reservation, service: ChatService
+    ) -> tuple[str | None, list[Turn]]:
+        """Move old turns into the summary when needed; on failure keep what we had."""
+        unchanged = reservation.summary, reservation.turns
+        batch = turns_to_compress(reservation.turns)
+        if not batch:
+            return unchanged
+        summary = await service.summarize(reservation.summary, batch)
+        if summary is None:
+            return unchanged
+        # Saved before the answer, so paid work is not lost if the answer fails.
+        is_saved = await self._storage.save_summary(
+            chat_id, reservation.summary_until, batch[-1].position, summary
+        )
+        return (summary, reservation.turns[len(batch) :]) if is_saved else unchanged
+
+    async def _answer(self, context: list[Message], service: ChatService) -> str:
         answer = (await service.generate_reply(context)).strip()
         if not answer or '\0' in answer:
             raise ChatServiceError(502, 'invalid_reply', 'Получен некорректный ответ модели.')
