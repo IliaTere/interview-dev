@@ -4,15 +4,18 @@
 
 Стартовый веб-чат с AI-ассистентом для технического интервью. С PostgreSQL приложение поддерживает регистрацию, вход и сохранение личных чатов. При пустом `DATABASE_URL` доступен текстовый чат с историей в памяти страницы.
 
+Что изменено в тестовом задании, почему и с каким результатом: [docs/solution.md](docs/solution.md).
+
 ## Поток запроса
 
 ```text
 ChatView / ChatComposer (frontend/src/components/chat/)
   → ChatStore (frontend/src/stores/ChatStore.ts)
   → Next.js same-origin proxy /api/* (frontend/next.config.ts)
-  → POST /api/chats/{id}/messages и ChatStorage (с PostgreSQL)
-    или POST /api/chat (диалог в памяти)
-  → ChatService (backend/services/chat.py)
+  → POST /api/chats/{id}/messages (с PostgreSQL)
+      ConversationService: занять чат → сжать старую часть → получить ответ → сохранить ход
+    или POST /api/chat (диалог в памяти страницы)
+  → ChatService (backend/services/chat.py): выбор модели, запасная модель
   → ChadClient (backend/integrations/chad.py) или локальный demo-режим
 ```
 
@@ -77,15 +80,33 @@ uv run --locked alembic check
 `/api/auth/{register,login,me,logout}` управляет сессией в HttpOnly cookie.
 `/api/chats` возвращает чаты текущего пользователя и создаёт новый чат.
 `/api/chats/{id}` читает, переименовывает или удаляет чат.
-`POST /api/chats/{id}/messages` принимает UUID хода и текст вопроса, загружает контекст из БД
-и возвращает сохранённую переписку. UUID позволяет повторить запрос после сбоя без дубля в истории.
+`POST /api/chats/{id}/messages` принимает `{id, content}`, где `id` — UUID хода, и возвращает чат,
+номер хода `position` и два новых сообщения, а не всю переписку. Если номер не следует за последним
+ходом на экране, в чат писали из другой вкладки, и клиент перечитывает его целиком.
+Повтор с тем же UUID и текстом возвращает сохранённый ход без нового вызова модели.
+`PUT /api/chats/{id}/turns/{turn_id}/rating` с телом `{"rating": 1 | -1 | null}` ставит или снимает оценку.
 При включённом PostgreSQL исходный `POST /api/chat` тоже требует входа.
 
 Бэкенд использует один асинхронный пул SQLAlchemy на процесс. Dishka выдаёт `AsyncSession`
-на запрос, а сервисы управляют транзакциями через `session.begin()`. Историю читаем перед
-вызовом модели, затем в отдельной транзакции проверяем версию чата и сохраняем пару
-«вопрос — ответ». Если параллельный запрос успел изменить чат, сервер вернёт `409`,
-и повторная отправка возьмёт обновлённую историю.
+на запрос, а сервисы управляют транзакциями через `session.begin()`. Пока отвечает модель,
+ни транзакция, ни соединение с БД не заняты.
+
+### Параллельные запросы
+
+Перед вызовом модели чат помечается занятым на ограниченный срок. Второй запрос сразу получает
+`409 chat_busy`, и модель за него не вызывается. Если чат всё же изменился, вернётся `409 chat_changed`.
+В обоих случаях интерфейс обновляет историю, сохраняет текст и предлагает повторить.
+После падения процесса отметка истекает сама, при настройках по умолчанию через 90 секунд.
+
+`proxyTimeout` в [frontend/next.config.ts](frontend/next.config.ts) (120 с) должен быть больше этого срока:
+`5 + 15 + 2 × CHAD_TIMEOUT_SECONDS + 10`. Если поднимаете `CHAD_TIMEOUT_SECONDS` выше 45, увеличьте и его.
+
+### Память
+
+Модель получает сводку ранней части диалога, свежие ходы целиком (до 12 000 токенов по осторожной
+оценке) и текущее сообщение. Когда несжатая часть перерастает этот порог, старые ходы уходят в сводку.
+Исходная переписка при этом не меняется. В чате без БД сводки нет, потому что хранить её негде:
+действует только окно в 12 000 токенов.
 
 ## Реальный режим (`CHAT_MODE=chad`)
 
@@ -103,6 +124,8 @@ uv run --locked alembic check
    CHAT_MODE=chad
    CHAD_API_KEY=ваш_ключ_chad
    CHAD_MODEL=gpt-6.2-sol
+   CHAD_FAST_MODEL=claude-5.5-haiku
+   CHAD_CONTROL_PERCENT=50
    CHAD_API_BASE_URL=https://ask.chadgpt.ru/api/v1
    CHAD_TIMEOUT_SECONDS=30
    ```
@@ -114,6 +137,19 @@ uv run --locked alembic check
    ```
 
 3. Перезапустите бэкенд. Если при `CHAT_MODE=chad` не заданы `CHAD_API_KEY` или `CHAD_MODEL`, сервер вернёт понятную ошибку конфигурации (`HTTP 500`, `code: "configuration_error"`).
+
+### Выбор модели
+
+Дешёвая модель `CHAD_FAST_MODEL` оценивает сложность запроса. На простой отвечает она сама, на остальные —
+`CHAD_MODEL`. Если оценка не удалась или неоднозначна, отвечает `CHAD_MODEL`.
+
+- `CHAD_CONTROL_PERCENT` — доля пользователей, которым всегда отвечает `CHAD_MODEL`. Нужна для сравнения.
+- `CHAD_CONTROL_PERCENT=100` и перезапуск API отключают выбор модели для всех.
+- Пустой `CHAD_FAST_MODEL` тоже отключает выбор, а сводки начинает делать `CHAD_MODEL`.
+
+Вызовы моделей записываются в таблицу `model_calls`: токены, стоимость, задержка, без текста сообщений.
+Цены лежат в [backend/services/pricing.py](backend/services/pricing.py). Для модели, которой там нет,
+стоимость будет пустой.
 
 > Реальные `.env`-файлы исключены из Git через `.gitignore`. Не коммитьте ключи в репозиторий.
 
@@ -140,7 +176,11 @@ uv run --locked alembic check
 }
 ```
 
-Ошибки возвращаются в формате `{"detail": "...", "code": "..."}`.
+История обрезается на сервере до 12 000 токенов по целым парам «вопрос — ответ».
+
+Ошибки возвращаются в формате `{"detail": "...", "code": "..."}`. Chad не всегда объясняет отказ:
+на слишком длинный контекст он может ответить `400` без причины. Тогда вернётся `422 request_rejected`,
+а `413 context_too_long` — только если причина названа явно.
 
 ## Карта кода
 
@@ -153,7 +193,10 @@ uv run --locked alembic check
 | Контроллеры и Pydantic-схемы | [backend/controllers/](backend/controllers/) |
 | Аккаунты и хранение чатов | [backend/services/accounts.py](backend/services/accounts.py), [backend/services/chat_storage.py](backend/services/chat_storage.py) |
 | Сессии, модели и миграции | [backend/db.py](backend/db.py), [backend/models/](backend/models/), [backend/alembic/](backend/alembic/) |
-| Сервис диалога и demo/chad логика | [backend/services/chat.py](backend/services/chat.py) |
+| Порядок шагов одного сообщения | [backend/services/conversation.py](backend/services/conversation.py) |
+| Память и сводка | [backend/services/memory.py](backend/services/memory.py), [backend/services/summary.py](backend/services/summary.py) |
+| Выбор модели, demo/chad логика | [backend/services/routing.py](backend/services/routing.py), [backend/services/chat.py](backend/services/chat.py) |
+| Учёт вызовов и цены | [backend/services/model_calls.py](backend/services/model_calls.py), [backend/services/pricing.py](backend/services/pricing.py) |
 | HTTP-клиент публичного API Chad | [backend/integrations/chad.py](backend/integrations/chad.py) |
 
 ## Проверки и сборка
@@ -166,11 +209,27 @@ cd backend && uv run pytest -v && uv run ruff check .
 cd frontend && bun test && bun run type-check && bun run build
 ```
 
-Для тестов интеграции создайте отдельную БД и примените ту же миграцию. Из `backend/`:
+Для тестов интеграции создайте отдельную БД и примените те же миграции. Из `backend/`:
 
 ```bash
 createdb -h 127.0.0.1 interview_chat_test
 export TEST_DATABASE_URL=postgresql+asyncpg://127.0.0.1/interview_chat_test
 DATABASE_URL="$TEST_DATABASE_URL" uv run --locked alembic upgrade head
 uv run --locked pytest -v
+```
+
+### Проверки на реальном API
+
+Запускаются вручную и тратят баланс Chad: первая около 0,1 ₽, вторая около 12 ₽. Нужен ключ в `.env`.
+
+```bash
+cd backend
+uv run --locked python -m evals.classifier_eval
+uv run --locked python -m evals.memory_eval
+```
+
+### Метрики
+
+```bash
+psql postgresql://127.0.0.1/interview_chat -v ON_ERROR_STOP=1 -f docs/metrics.sql
 ```
