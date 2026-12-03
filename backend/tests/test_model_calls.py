@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from helpers import chad_service, completion, open_chat, run_sql, use_service
+from helpers import add_turns, chad_service, completion, open_chat, run_sql, use_service
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -119,3 +119,20 @@ def test_logs_have_no_message_text_or_key(
     assert 'purpose=answer model=gpt-6.2-sol status=ok' in caplog.text
     assert 'СЕКРЕТНЫЙ' not in caplog.text
     assert 'sk-chad-secret-test' not in caplog.text
+
+
+def test_summary_call_is_dated_before_the_answer_that_used_it(client):
+    """docs/metrics.sql compares these times to split ratings by the first summary."""
+    api, suffix = client
+    chat_id = open_chat(api, suffix)
+    add_turns(chat_id, count=7, tokens=2000)
+    use_service(chad_service(lambda _: completion('Текст', usage=USAGE)))
+    turn_id = str(uuid4())
+
+    response = api.post(f'/api/chats/{chat_id}/messages', json={'id': turn_id, 'content': 'Вопрос'})
+
+    assert response.status_code == 200, response.text
+    summary, answer = calls(chat_id)
+    [(answered_at,)] = run_sql(select(ChatTurn.created_at).where(ChatTurn.id == UUID(turn_id)))
+    assert (summary.purpose, answer.purpose) == ('summary', 'answer')
+    assert summary.created_at < answer.created_at <= answered_at

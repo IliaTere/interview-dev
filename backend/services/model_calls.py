@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -26,6 +27,7 @@ class CallRecord:
     usage: Usage | None
     cost_rub: Decimal | None
     latency_ms: int
+    created_at: datetime  # When the call ended, not when the whole turn was recorded.
 
 
 OnCall = Callable[[CallRecord], None]
@@ -69,6 +71,7 @@ class ModelCallRecorder:
                         ),
                         cost_rub=record.cost_rub,
                         latency_ms=record.latency_ms,
+                        created_at=record.created_at,
                     )
                     for record in records
                 )

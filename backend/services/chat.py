@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from time import monotonic
 from uuid import UUID
 
@@ -276,6 +277,7 @@ class ChatService:
                 usage=usage,
                 cost_rub=cost_rub(model, usage),
                 latency_ms=round((monotonic() - started) * 1000),
+                created_at=datetime.now(UTC),
             )
             logger.info(
                 'model_call purpose=%s model=%s status=%s latency_ms=%s cost_rub=%s',
