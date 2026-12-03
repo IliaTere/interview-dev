@@ -2,8 +2,9 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
+from uuid import UUID
 
-from config import SUMMARY_TIMEOUT_SECONDS, Settings, load_settings
+from config import CLASSIFY_TIMEOUT_SECONDS, SUMMARY_TIMEOUT_SECONDS, Settings, load_settings
 from integrations.chad import (
     ChadAuthError,
     ChadClient,
@@ -18,6 +19,12 @@ from integrations.chad import (
 from services.memory import Message, Turn
 from services.model_calls import CallRecord, OnCall, Purpose, ignore_call
 from services.pricing import cost_rub
+from services.routing import (
+    LONG_INPUT_CHARS,
+    classifier_messages,
+    experiment_group,
+    parse_complexity,
+)
 from services.summary import clean_summary, demo_summary, summary_messages
 
 logger = logging.getLogger(__name__)
@@ -41,6 +48,19 @@ class Reply:
     model: str
     route_reason: str
     is_fallback: bool = False
+
+
+@dataclass(frozen=True)
+class Route:
+    """Chosen model, why it was chosen and who may step in if it is down."""
+
+    model: str
+    reason: str
+    fallback: str | None = None
+
+
+# Another model can help only when the chosen one is down, missing or too slow.
+_FALLBACK_ERRORS = (ChadUnavailableError, ChadModelError)
 
 
 # Error, status in metrics, HTTP status, code and text for the user.
@@ -157,14 +177,54 @@ class ChatService:
     ) -> Reply:
         if self._is_demo():
             return Reply(_generate_demo_reply(context), model='demo', route_reason='demo')
-        model = self._settings.chad_model
+        route = await self._choose_route(context, group, on_call)
         try:
-            content = await self._call(
-                'answer', model, context, self._settings.chad_timeout_seconds, on_call
-            )
+            try:
+                content = await self._answer(route.model, context, on_call)
+                return Reply(content, route.model, route.reason)
+            except _FALLBACK_ERRORS:
+                if route.fallback is None:
+                    raise
+                content = await self._answer(route.fallback, context, on_call)
+                return Reply(content, route.fallback, route.reason, is_fallback=True)
         except ChadClientError as exc:
             raise _to_service_error(exc) from exc
-        return Reply(content, model=model, route_reason='disabled')
+
+    def group_for(self, user_id: UUID) -> str | None:
+        """Experiment group of a user; None while there is nothing to compare."""
+        if self._is_demo() or not self._settings.chad_fast_model:
+            return None
+        return experiment_group(user_id, self._settings.chad_control_percent)
+
+    async def _choose_route(
+        self, context: list[Message], group: str | None, on_call: OnCall
+    ) -> Route:
+        """Use the fast model only for a confident SIMPLE; any doubt means the strong one."""
+        strong, fast = self._settings.chad_model, self._settings.chad_fast_model
+        if not fast:
+            return Route(strong, 'disabled')
+        if group == 'control' or self._settings.chad_control_percent == 100:
+            return Route(strong, 'control')
+        if len(context[-1]['content']) > LONG_INPUT_CHARS:
+            return Route(strong, 'long_input', fallback=fast)
+        try:
+            complexity = await self._call(
+                'classify',
+                fast,
+                classifier_messages(context),
+                CLASSIFY_TIMEOUT_SECONDS,
+                on_call,
+                parse=parse_complexity,
+            )
+        except ChadClientError:
+            complexity = None
+        if complexity == 'simple':
+            return Route(fast, 'simple', fallback=strong)
+        return Route(strong, complexity or 'classifier_error', fallback=fast)
+
+    async def _answer(self, model: str, context: list[Message], on_call: OnCall) -> str:
+        timeout_seconds = self._settings.chad_timeout_seconds
+        return await self._call('answer', model, context, timeout_seconds, on_call)
 
     async def summarize(
         self, previous: str | None, turns: list[Turn], *, on_call: OnCall = ignore_call

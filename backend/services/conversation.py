@@ -31,12 +31,12 @@ class ConversationService:
         content: str,
         service: ChatService,
     ) -> tuple[Chat, ChatTurn]:
+        group = service.group_for(owner_id)
         started = await self._storage.begin_turn(
             owner_id, chat_id, turn_id, content, service.turn_lease_seconds
         )
         if not isinstance(started, Reservation):
             return started
-        group = None
         calls: list[CallRecord] = []
         try:
             summary, turns = await self._remember(chat_id, started, service, calls.append)
