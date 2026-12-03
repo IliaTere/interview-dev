@@ -11,6 +11,7 @@ from models import Chat, ChatTurn
 from services.accounts import SESSION_COOKIE, AccountService
 from services.chat import ChatService
 from services.chat_storage import ChatStorage
+from services.conversation import ConversationService
 from services.memory import MAX_MEMORY_LIMIT, MIN_MEMORY_LIMIT
 
 router = APIRouter(prefix='/api/chats', tags=['chats'], route_class=DishkaRoute)
@@ -130,15 +131,15 @@ async def send_message(
     payload: SendTurn,
     owner: Owner,
     storage: FromDishka[ChatStorage],
+    conversations: FromDishka[ConversationService],
     service: Annotated[ChatService, Depends(get_chat_service)],
 ) -> ChatDetail:
-    return _detail(
-        *await storage.send(
-            owner,
-            chat_id,
-            payload.id,
-            payload.content,
-            service,
-            memory_limit=payload.memory_limit,
-        )
+    await conversations.send(
+        owner,
+        chat_id,
+        payload.id,
+        payload.content,
+        service,
+        memory_limit=payload.memory_limit,
     )
+    return _detail(*await storage.get(owner, chat_id))

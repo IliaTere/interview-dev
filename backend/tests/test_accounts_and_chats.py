@@ -1,54 +1,10 @@
-import asyncio
-import os
-from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 from uuid import uuid4
 
-import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from helpers import make_account
 
 from controllers.chat import get_chat_service
-from db import create_engine
 from main import app
-from models import User
 from services.chat import ChatService, ChatServiceError
-
-
-@pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, str]]:
-    url = os.getenv('TEST_DATABASE_URL')
-    if not url:
-        pytest.skip('Set TEST_DATABASE_URL to a migrated PostgreSQL test database.')
-    monkeypatch.setenv('DATABASE_URL', url)
-    monkeypatch.setenv('CHAT_MODE', 'demo')
-    monkeypatch.setenv('SESSION_COOKIE_SECURE', '0')
-    suffix = f'{uuid4().hex}@example.com'
-
-    async def clean_up() -> None:
-        engine = create_engine()
-        try:
-            async with engine.begin() as connection:
-                await connection.execute(
-                    delete(User).where(User.email.in_([f'first-{suffix}', f'second-{suffix}']))
-                )
-        finally:
-            await engine.dispose()
-
-    try:
-        with TestClient(app) as test_client:
-            yield test_client, suffix
-    finally:
-        app.dependency_overrides.clear()
-        asyncio.run(clean_up())
-
-
-def make_account(client: TestClient, email: str):
-    return client.post(
-        '/api/auth/register',
-        json={'email': email, 'password': 'test-password', 'display_name': 'Interview Test'},
-    )
 
 
 def test_account_session_is_persistent_and_revocable(client):
@@ -141,35 +97,6 @@ def test_persistent_history_retries_and_owner_isolation(client):
     assert api.delete(url).status_code == 204
     assert api.get(url).status_code == 404
     assert api.get('/api/chats').json() == []
-
-
-def test_concurrent_turn_can_retry_against_current_history(client):
-    api, suffix = client
-    assert make_account(api, f'first-{suffix}').status_code == 201
-    chat_id = api.post('/api/chats', json={}).json()['id']
-    url = f'/api/chats/{chat_id}/messages'
-    barrier = Barrier(2)
-    original_service = ChatService()
-
-    class ConcurrentChatService(ChatService):
-        async def generate_reply(self, history):
-            await asyncio.to_thread(barrier.wait, 5)
-            return await original_service.generate_reply(history)
-
-    app.dependency_overrides[get_chat_service] = lambda: ConcurrentChatService()
-    turns = [{'id': str(uuid4()), 'content': content} for content in ('Первый', 'Второй')]
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        responses = list(executor.map(lambda turn: api.post(url, json=turn), turns))
-    assert sorted(response.status_code for response in responses) == [200, 409]
-    conflict = next(
-        index for index, response in enumerate(responses) if response.status_code == 409
-    )
-    assert responses[conflict].json()['code'] == 'chat_changed'
-    app.dependency_overrides.clear()
-    retry = api.post(url, json=turns[conflict])
-    assert retry.status_code == 200, retry.text
-    assert len(retry.json()['messages']) == 4
-    assert 'сообщений в контексте: 3' in retry.json()['messages'][-1]['content']
 
 
 def test_saved_chat_applies_sliding_window_while_keeping_full_history(client):

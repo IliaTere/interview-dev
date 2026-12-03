@@ -36,6 +36,9 @@ class Chat(Base):
     revision: Mapped[int] = mapped_column(server_default='0')
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Lease of the turn being answered now; an expired lease is free to take.
+    pending_turn_id: Mapped[UUID | None]
+    pending_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ChatTurn(Base):

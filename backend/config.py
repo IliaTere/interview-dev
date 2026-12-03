@@ -7,6 +7,10 @@ from dotenv import load_dotenv
 
 DEFAULT_CHAD_API_BASE_URL = 'https://ask.chadgpt.ru/api/v1'
 DEFAULT_CHAD_TIMEOUT_SECONDS = '30'
+CLASSIFY_TIMEOUT_SECONDS = 5
+SUMMARY_TIMEOUT_SECONDS = 15
+MAX_ANSWER_ATTEMPTS = 2
+LEASE_MARGIN_SECONDS = 10
 
 
 @dataclass(frozen=True)
@@ -16,6 +20,16 @@ class Settings:
     chad_model: str
     chad_api_base_url: str
     chad_timeout_seconds: float
+
+    @property
+    def turn_lease_seconds(self) -> float:
+        """Longest time one turn may take: every model call timing out, plus a margin."""
+        return (
+            CLASSIFY_TIMEOUT_SECONDS
+            + SUMMARY_TIMEOUT_SECONDS
+            + MAX_ANSWER_ATTEMPTS * self.chad_timeout_seconds
+            + LEASE_MARGIN_SECONDS
+        )
 
 
 def load_env_files() -> None:

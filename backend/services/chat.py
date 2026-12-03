@@ -53,6 +53,10 @@ class ChatService:
         self._settings = settings if settings is not None else load_settings()
         self._chad_client = chad_client
 
+    @property
+    def turn_lease_seconds(self) -> float:
+        return self._settings.turn_lease_seconds
+
     async def generate_reply(self, messages: list[dict[str, str]]) -> str:
         mode = self._settings.chat_mode
         if mode == 'demo':
