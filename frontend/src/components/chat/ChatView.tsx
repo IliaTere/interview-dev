@@ -26,10 +26,6 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
   useEffect(() => {
-    store.hydrateMemoryLimit();
-  }, [store]);
-
-  useEffect(() => {
     if (account) void store.loadChats();
   }, [account, store]);
 

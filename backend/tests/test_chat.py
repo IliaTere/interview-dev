@@ -9,6 +9,7 @@ from controllers.chat import get_chat_service
 from integrations.chad import ChadClient
 from main import app
 from services.chat import ChatService
+from services.memory import TAIL_LIMIT, estimate_tokens
 
 
 @pytest.fixture
@@ -281,48 +282,38 @@ def test_chad_network_and_timeout_and_malformed_errors(client: TestClient) -> No
     assert resp_malformed.json()['code'] == 'chad_unavailable'
 
 
-def test_sliding_window_memory_limit_trims_messages_sent_to_model(client: TestClient) -> None:
-    captured_messages: list[list[dict[str, str]]] = []
+def test_long_guest_history_is_cut_by_tokens_between_pairs(client: TestClient) -> None:
+    captured: list[list[dict[str, str]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content.decode('utf-8'))
-        captured_messages.append(body['messages'])
+        captured.append(json.loads(request.content.decode('utf-8'))['messages'])
         return httpx.Response(
             200,
             json={'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'Ок'}}]},
         )
 
     _override_chad_service(httpx.MockTransport(handler))
-
-    full_history = [
-        {'role': 'user', 'content': 'Меня зовут Илья'},
-        {'role': 'assistant', 'content': 'Привет, Илья!'},
-        {'role': 'user', 'content': 'Я пишу на Python'},
-        {'role': 'assistant', 'content': 'Отличный язык!'},
-        {'role': 'user', 'content': 'Что ты помнишь?'},
+    history = [
+        {'role': role, 'content': 'т' * 2000} for _ in range(20) for role in ('user', 'assistant')
     ]
 
-    resp_window = client.post('/api/chat', json={'messages': full_history, 'memory_limit': 3})
-    assert resp_window.status_code == 200
-    assert captured_messages[0] == full_history[-3:]
+    resp = client.post(
+        '/api/chat', json={'messages': [*history, {'role': 'user', 'content': 'Вопрос'}]}
+    )
 
-    resp_single = client.post('/api/chat', json={'messages': full_history, 'memory_limit': 1})
-    assert resp_single.status_code == 200
-    assert captured_messages[1] == [full_history[-1]]
+    assert resp.status_code == 200
+    sent = captured[0]
+    assert sent[0]['role'] == 'user'
+    assert sent[-1]['content'] == 'Вопрос'
+    assert sum(estimate_tokens(item['content']) for item in sent[:-1]) <= TAIL_LIMIT
 
 
-@pytest.mark.parametrize('invalid_limit', [0, -5, 101, True, '3', 2.5])
-def test_validation_rejects_invalid_memory_limit(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, invalid_limit: object
+def test_too_long_guest_message_is_rejected(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv('CHAT_MODE', 'demo')
 
-    resp = client.post(
-        '/api/chat',
-        json={
-            'messages': [{'role': 'user', 'content': 'Привет'}],
-            'memory_limit': invalid_limit,
-        },
-    )
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'т' * 20_001}]})
+
     assert resp.status_code == 422
     assert resp.json()['code'] == 'validation_error'

@@ -4,15 +4,14 @@ from uuid import UUID, uuid4
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from controllers.chat import ChatMessage, get_chat_service
+from controllers.chat import MAX_MESSAGE_CHARS, ChatMessage, get_chat_service
 from models import Chat, ChatTurn
 from services.accounts import SESSION_COOKIE, AccountService
 from services.chat import ChatService
 from services.chat_storage import ChatStorage
 from services.conversation import ConversationService
-from services.memory import MAX_MEMORY_LIMIT, MIN_MEMORY_LIMIT
 
 router = APIRouter(prefix='/api/chats', tags=['chats'], route_class=DishkaRoute)
 
@@ -71,13 +70,10 @@ class SendTurn(BaseModel):
             strict=True,
             strip_whitespace=True,
             min_length=1,
-            max_length=20000,
+            max_length=MAX_MESSAGE_CHARS,
             pattern=r'^[^\x00]+$',
         ),
     ]
-    memory_limit: StrictInt | None = Field(
-        default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT
-    )
 
 
 def _turn_messages(turn: ChatTurn) -> list[SavedMessage]:
@@ -139,14 +135,7 @@ async def send_message(
     conversations: FromDishka[ConversationService],
     service: Annotated[ChatService, Depends(get_chat_service)],
 ) -> SentTurn:
-    chat, turn = await conversations.send(
-        owner,
-        chat_id,
-        payload.id,
-        payload.content,
-        service,
-        memory_limit=payload.memory_limit,
-    )
+    chat, turn = await conversations.send(owner, chat_id, payload.id, payload.content, service)
     return SentTurn(
         chat=ChatSummary.model_validate(chat),
         position=turn.position,

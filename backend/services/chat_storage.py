@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Chat, ChatTurn
 from services.chat import ChatServiceError
+from services.memory import Turn
 
 DEFAULT_TITLE = 'Новый чат'
 
@@ -17,7 +18,7 @@ class Reservation:
     """What a turn needs to know about the chat it has just reserved."""
 
     revision: int
-    turns: list[ChatTurn]
+    turns: list[Turn]
 
 
 class ChatStorage:
@@ -77,7 +78,11 @@ class ChatStorage:
                 )
             chat.pending_turn_id = turn_id
             chat.pending_until = now + timedelta(seconds=lease_seconds)
-            return Reservation(revision=chat.revision, turns=await self._history(chat_id))
+            turns = [
+                Turn(turn.position, turn.user_content, turn.assistant_content)
+                for turn in await self._history(chat_id)
+            ]
+            return Reservation(revision=chat.revision, turns=turns)
 
     async def finish_turn(
         self,

@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from models import Chat, ChatTurn
 from services.chat import ChatService, ChatServiceError
 from services.chat_storage import ChatStorage, Reservation
-from services.memory import apply_sliding_window
+from services.memory import build_context
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +28,6 @@ class ConversationService:
         turn_id: UUID,
         content: str,
         service: ChatService,
-        *,
-        memory_limit: int | None = None,
     ) -> tuple[Chat, ChatTurn]:
         started = await self._storage.begin_turn(
             owner_id, chat_id, turn_id, content, service.turn_lease_seconds
@@ -37,7 +35,7 @@ class ConversationService:
         if not isinstance(started, Reservation):
             return started
         try:
-            answer = await self._answer(started, content, service, memory_limit)
+            answer = await self._answer(started, content, service)
             return await self._storage.finish_turn(
                 owner_id, chat_id, turn_id, content, answer, started.revision
             )
@@ -45,23 +43,8 @@ class ConversationService:
             await self._release(chat_id, turn_id)
             raise
 
-    async def _answer(
-        self,
-        reservation: Reservation,
-        content: str,
-        service: ChatService,
-        memory_limit: int | None,
-    ) -> str:
-        history = []
-        for turn in reservation.turns:
-            history.extend(
-                (
-                    {'role': 'user', 'content': turn.user_content},
-                    {'role': 'assistant', 'content': turn.assistant_content},
-                )
-            )
-        history.append({'role': 'user', 'content': content})
-        context = apply_sliding_window(history, memory_limit)
+    async def _answer(self, reservation: Reservation, content: str, service: ChatService) -> str:
+        context = build_context(None, reservation.turns, content)
         answer = (await service.generate_reply(context)).strip()
         if not answer or '\0' in answer:
             raise ChatServiceError(502, 'invalid_reply', 'Получен некорректный ответ модели.')

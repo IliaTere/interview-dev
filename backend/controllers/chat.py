@@ -1,12 +1,14 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator
+from pydantic import BaseModel, StrictStr, field_validator
 
 from db import database_enabled
 from services.accounts import SESSION_COOKIE, AccountService
 from services.chat import ChatService, ChatServiceError
-from services.memory import MAX_MEMORY_LIMIT, MIN_MEMORY_LIMIT, apply_sliding_window
+from services.memory import window_messages
+
+MAX_MESSAGE_CHARS = 20_000
 
 
 class ChatMessage(BaseModel):
@@ -24,9 +26,6 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage]
-    memory_limit: StrictInt | None = Field(
-        default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT
-    )
 
     @field_validator('messages')
     @classmethod
@@ -35,6 +34,8 @@ class ChatRequest(BaseModel):
             raise ValueError('История сообщений не может быть пустой.')
         if value[-1].role != 'user':
             raise ValueError('Последнее сообщение в истории должно быть от пользователя.')
+        if len(value[-1].content) > MAX_MESSAGE_CHARS:
+            raise ValueError('Введите сообщение длиной от 1 до 20 000 символов.')
         return value
 
 
@@ -62,6 +63,5 @@ async def create_chat_reply(
         accounts = await request.state.dishka_container.get(AccountService)
         await accounts.current_user(request.cookies.get(SESSION_COOKIE))
     history = [{'role': item.role, 'content': item.content} for item in payload.messages]
-    history = apply_sliding_window(history, payload.memory_limit)
-    reply_text = await service.generate_reply(history)
+    reply_text = await service.generate_reply(window_messages(history))
     return ChatResponse(message=ChatMessage(role='assistant', content=reply_text))

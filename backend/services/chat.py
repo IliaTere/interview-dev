@@ -35,10 +35,11 @@ def _generate_demo_reply(messages: list[dict[str, str]]) -> str:
             'внешнему API. Задайте уточнение — история диалога будет передана на следующем ходе.'
         )
 
+    dialogue_size = sum(m['role'] != 'system' for m in messages)
     prev_user = _truncate_preview(user_messages[-2])
     return (
         f'[Demo] Получено уточнение (ход {len(user_messages)}, сообщений в контексте: '
-        f'{len(messages)}): «{last_user}». Предыдущий вопрос в контексте: «{prev_user}».'
+        f'{dialogue_size}): «{last_user}». Предыдущий вопрос в контексте: «{prev_user}».'
     )
 
 

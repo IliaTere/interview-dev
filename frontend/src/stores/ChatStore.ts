@@ -8,17 +8,7 @@ export interface UiChatMessage extends ChatMessage {
   id: string;
 }
 
-export type SendChatFn = (messages: ChatMessage[], memoryLimit?: number) => Promise<ChatMessage>;
-
-export const MIN_MEMORY_LIMIT = 1;
-export const MAX_MEMORY_LIMIT = 20;
-export const DEFAULT_MEMORY_LIMIT = 10;
-const MEMORY_LIMIT_STORAGE_KEY = 'interview-chat:memory-limit';
-
-function clampMemoryLimit(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_MEMORY_LIMIT;
-  return Math.min(MAX_MEMORY_LIMIT, Math.max(MIN_MEMORY_LIMIT, Math.round(value)));
-}
+export type SendChatFn = (messages: ChatMessage[]) => Promise<ChatMessage>;
 
 function isConflict(error: unknown): boolean {
   return (
@@ -30,7 +20,6 @@ export class ChatStore {
   messages: UiChatMessage[] = [];
   pendingMessage: UiChatMessage | null = null;
   input = '';
-  memoryLimit = DEFAULT_MEMORY_LIMIT;
   isLoading = false;
   isNavigating = false;
   error: string | null = null;
@@ -66,45 +55,8 @@ export class ChatStore {
     return !this.busy && this.input.trim().length > 0;
   }
 
-  get memoryWindowStartIndex(): number {
-    const visible = this.visibleMessages;
-    if (visible.length === 0) return 0;
-    const retained = this.pendingMessage ? this.memoryLimit : Math.max(0, this.memoryLimit - 1);
-    return Math.max(0, visible.length - retained);
-  }
-
-  get retainedHistoryCount(): number {
-    return Math.min(this.messages.length, Math.max(0, this.memoryLimit - 1));
-  }
-
   setInput(value: string): void {
     this.input = value;
-  }
-
-  setMemoryLimit(value: number): void {
-    const clamped = clampMemoryLimit(value);
-    this.memoryLimit = clamped;
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(MEMORY_LIMIT_STORAGE_KEY, String(clamped));
-      } catch {
-        // Ignore storage errors (private mode / quota).
-      }
-    }
-  }
-
-  hydrateMemoryLimit(): void {
-    if (typeof window === 'undefined') return;
-    try {
-      const stored = window.localStorage.getItem(MEMORY_LIMIT_STORAGE_KEY);
-      if (stored === null) return;
-      const parsed = Number.parseInt(stored, 10);
-      if (Number.isFinite(parsed)) {
-        this.memoryLimit = clampMemoryLimit(parsed);
-      }
-    } catch {
-      // Ignore storage errors.
-    }
   }
 
   async loadChats(): Promise<void> {
@@ -189,13 +141,14 @@ export class ChatStore {
     try {
       if (this.storage) {
         const chatId = await this.ensureChat(this.storage);
-        const sent = await this.storage.send(chatId, turnId, content, this.memoryLimit);
+        const sent = await this.storage.send(chatId, turnId, content);
         await this.showSentTurn(this.storage, sent);
       } else {
-        const history = [...this.messages, userMessage]
-          .slice(-this.memoryLimit)
-          .map(({ role, content }) => ({ role, content }));
-        const reply = await this.sendChat(history, this.memoryLimit);
+        const history = [...this.messages, userMessage].map(({ role, content }) => ({
+          role,
+          content,
+        }));
+        const reply = await this.sendChat(history);
         runInAction(() => this.messages.push(userMessage, { ...reply, id: this.nextId() }));
       }
       runInAction(() => { this.failedTurn = null; });

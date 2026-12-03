@@ -30,12 +30,6 @@ export const savedChats = {
   rename: (id: string, title: string) =>
     apiRequest<ChatSummary>(`/api/chats/${id}`, jsonRequest('PATCH', { title })),
   delete: (id: string) => apiRequest<void>(`/api/chats/${id}`, { method: 'DELETE' }),
-  send: (chatId: string, id: string, content: string, memoryLimit?: number) =>
-    apiRequest<SentTurn>(
-      `/api/chats/${chatId}/messages`,
-      jsonRequest(
-        'POST',
-        memoryLimit !== undefined ? { id, content, memory_limit: memoryLimit } : { id, content },
-      ),
-    ),
+  send: (chatId: string, id: string, content: string) =>
+    apiRequest<SentTurn>(`/api/chats/${chatId}/messages`, jsonRequest('POST', { id, content })),
 };

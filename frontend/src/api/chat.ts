@@ -9,19 +9,14 @@ export interface ChatMessage {
 
 export interface ChatRequestPayload {
   messages: ChatMessage[];
-  memory_limit?: number;
 }
 
 export interface ChatResponsePayload {
   message: ChatMessage;
 }
 
-export async function sendChatMessage(
-  messages: ChatMessage[],
-  memoryLimit?: number,
-): Promise<ChatMessage> {
-  const payload: ChatRequestPayload =
-    memoryLimit !== undefined ? { messages, memory_limit: memoryLimit } : { messages };
+export async function sendChatMessage(messages: ChatMessage[]): Promise<ChatMessage> {
+  const payload: ChatRequestPayload = { messages };
   const parsed = await apiRequest<Partial<ChatResponsePayload> | null>('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
