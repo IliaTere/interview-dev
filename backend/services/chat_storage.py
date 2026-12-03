@@ -156,6 +156,16 @@ class ChatStorage:
             )
         return result.rowcount == 1
 
+    async def rate(
+        self, owner_id: UUID, chat_id: UUID, turn_id: UUID, rating: int | None
+    ) -> None:
+        async with self.session.begin():
+            await self._owned_chat(owner_id, chat_id)
+            turn = await self.session.get(ChatTurn, (chat_id, turn_id))
+            if turn is None:
+                raise ChatServiceError(404, 'turn_not_found', 'Сообщение не найдено.')
+            turn.rating = rating
+
     async def _owned_chat(self, owner_id: UUID, chat_id: UUID, *, lock: bool = False) -> Chat:
         statement = select(Chat).where(
             Chat.id == chat_id, Chat.owner_id == owner_id, Chat.deleted_at.is_(None)

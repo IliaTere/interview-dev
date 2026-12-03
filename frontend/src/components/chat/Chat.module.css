@@ -94,6 +94,41 @@
   border-bottom-left-radius: 4px;
 }
 
+.rating {
+  display: flex;
+  gap: 4px;
+}
+
+.ratingButton {
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  font-size: 0.85rem;
+  line-height: 1.2;
+  cursor: pointer;
+  filter: grayscale(1);
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+
+.ratingButton:hover {
+  opacity: 1;
+}
+
+.ratingButton:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ratingButton[aria-pressed='true'] {
+  border-color: var(--border);
+  background-color: var(--surface);
+  filter: none;
+  opacity: 1;
+}
+
 .statusRow {
   align-self: flex-start;
   display: inline-flex;

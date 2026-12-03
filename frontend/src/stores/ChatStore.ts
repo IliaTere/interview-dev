@@ -2,10 +2,13 @@ import { makeAutoObservable, runInAction } from 'mobx';
 
 import { ChatApiError, sendChatMessage } from '@/api';
 import type { ChatMessage } from '@/api';
-import type { ChatDetail, ChatSummary, savedChats, SentTurn } from '@/api/chats';
+import type { ChatDetail, ChatSummary, Rating, savedChats, SentTurn } from '@/api/chats';
 
 export interface UiChatMessage extends ChatMessage {
   id: string;
+  /** Present only in saved chats. */
+  turn_id?: string;
+  rating?: Rating;
 }
 
 export type SendChatFn = (messages: ChatMessage[]) => Promise<ChatMessage>;
@@ -24,10 +27,12 @@ export class ChatStore {
   isNavigating = false;
   error: string | null = null;
   navigationError: string | null = null;
+  ratingError: string | null = null;
   chats: ChatSummary[] = [];
   activeChatId: string | null = null;
 
   private sequence = 0;
+  private readonly ratingsInFlight = new Set<string>();
   private draftId: string | null = null;
   private failedTurn: { id: string; content: string } | null = null;
 
@@ -167,6 +172,35 @@ export class ChatStore {
     }
   }
 
+  async rateMessage(messageId: string, value: 1 | -1): Promise<void> {
+    const message = this.messages.find((item) => item.id === messageId);
+    const chatId = this.activeChatId;
+    if (!this.storage || !chatId || !message?.turn_id) return;
+    if (this.ratingsInFlight.has(messageId)) return;
+
+    const previous = message.rating ?? null;
+    const next = previous === value ? null : value;
+    this.ratingsInFlight.add(messageId);
+    this.ratingError = null;
+    this.setRating(messageId, next);
+    try {
+      await this.storage.rate(chatId, message.turn_id, next);
+    } catch (err) {
+      runInAction(() => {
+        this.setRating(messageId, previous);
+        this.ratingError = this.describeError(err, 'Не удалось сохранить оценку.');
+      });
+    } finally {
+      runInAction(() => { this.ratingsInFlight.delete(messageId); });
+    }
+  }
+
+  private setRating(messageId: string, rating: Rating): void {
+    this.messages = this.messages.map((item) =>
+      item.id === messageId ? { ...item, rating } : item,
+    );
+  }
+
   private async showSentTurn(storage: typeof savedChats, sent: SentTurn): Promise<void> {
     const isNext = sent.position === this.messages.length / 2 + 1;
     runInAction(() => {
@@ -238,6 +272,7 @@ export class ChatStore {
   private clearDraft(): void {
     this.input = '';
     this.error = null;
+    this.ratingError = null;
     this.failedTurn = null;
     this.draftId = null;
   }

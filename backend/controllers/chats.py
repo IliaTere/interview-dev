@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
@@ -34,6 +34,8 @@ class ChatSummary(BaseModel):
 
 class SavedMessage(ChatMessage):
     id: str
+    turn_id: UUID
+    rating: int | None = None
 
 
 class ChatDetail(BaseModel):
@@ -51,6 +53,10 @@ class SentTurn(BaseModel):
 
 class NewChat(BaseModel):
     id: UUID = Field(default_factory=uuid4)
+
+
+class RateTurn(BaseModel):
+    rating: Literal[1, -1] | None
 
 
 class RenameChat(BaseModel):
@@ -78,8 +84,16 @@ class SendTurn(BaseModel):
 
 def _turn_messages(turn: ChatTurn) -> list[SavedMessage]:
     return [
-        SavedMessage(id=f'{turn.id}-user', role='user', content=turn.user_content),
-        SavedMessage(id=f'{turn.id}-assistant', role='assistant', content=turn.assistant_content),
+        SavedMessage(
+            id=f'{turn.id}-user', turn_id=turn.id, role='user', content=turn.user_content
+        ),
+        SavedMessage(
+            id=f'{turn.id}-assistant',
+            turn_id=turn.id,
+            role='assistant',
+            content=turn.assistant_content,
+            rating=turn.rating,
+        ),
     ]
 
 
@@ -141,3 +155,15 @@ async def send_message(
         position=turn.position,
         messages=_turn_messages(turn),
     )
+
+
+@router.put('/{chat_id}/turns/{turn_id}/rating', status_code=204)
+async def rate_turn(
+    chat_id: UUID,
+    turn_id: UUID,
+    payload: RateTurn,
+    owner: Owner,
+    storage: FromDishka[ChatStorage],
+) -> Response:
+    await storage.rate(owner, chat_id, turn_id, payload.rating)
+    return Response(status_code=204)

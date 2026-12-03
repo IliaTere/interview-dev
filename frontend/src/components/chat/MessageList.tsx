@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { observer } from 'mobx-react-lite';
 
 import type { ChatStore } from '@/stores';
+import { RatingButtons } from './RatingButtons';
 import styles from './Chat.module.css';
 
 interface MessageListProps {
@@ -38,6 +39,7 @@ export const MessageList = observer(({ store }: MessageListProps) => {
               >
                 {message.content}
               </div>
+              {!isUser && message.turn_id && <RatingButtons store={store} message={message} />}
             </article>
           );
         })
