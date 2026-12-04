@@ -209,4 +209,4 @@ uv run --locked pytest -v
 
 ## Security и paired A/B evaluation
 
-Adversarial-проверки входят в backend-тесты. Воспроизводимый замер маршрутизации и памяти с рублёвой стоимостью, quality checks и paired confidence intervals описан в [backend/evals/README.md](backend/evals/README.md); методология и результаты — в [EVALUATION.md](EVALUATION.md).
+Adversarial-проверки входят в backend-тесты. Воспроизводимый замер маршрутизации и памяти с рублёвой стоимостью, quality checks и paired confidence intervals описан в [backend/evals/README.md](backend/evals/README.md); методология и результаты — в [EVALUATION.md](EVALUATION.md). Готовый краткий текст для сдачи — [PR_DESCRIPTION.md](PR_DESCRIPTION.md).

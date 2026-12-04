@@ -35,3 +35,32 @@ uv run python -m evals.run --suite router --repeats 1 --limit 1
 - Paired bootstrap 2000 resamples для reduction CI95, Wilson interval для pass rate.
 
 `backend/evals/results/` исключён из Git. Агрегированный отчёт и ограничения выводов — в корневом `EVALUATION.md`.
+
+## Production memory 12/6
+
+Для двух живых 20-ходовых диалогов с переносом summary state между запросами:
+
+```bash
+# На отдельном backend должны быть CONTEXT_RECENT_TURNS=12 и SUMMARY_BATCH=6.
+uv run python -m evals.production_memory \
+  --base-url http://127.0.0.1:8002 \
+  --repeats 1 \
+  --output evals/results/production-memory.json
+```
+
+Runner измеряет стоимость и latency всего диалога, фиксирует ходы обновления summary и проверяет финальный набор ранних/поздних фактов.
+
+## Frozen held-out
+
+24 сценария с ID, не пересекающимися с исходным paired-набором:
+
+```bash
+uv run python -m evals.run \
+  --base-url http://127.0.0.1:8003 \
+  --dataset heldout \
+  --suite all \
+  --repeats 1 \
+  --output evals/results/heldout.json
+```
+
+SHA-256 файла dataset записывается в результат. После held-out запуска продуктовый код по его ответам не подгоняется; провалы входят в отчёт как ограничения.

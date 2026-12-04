@@ -54,6 +54,8 @@
 
 Фактический paired Chad-прогон и security-матрица оформлены в [EVALUATION.md](EVALUATION.md). На synthetic-наборе простые запросы получили 87,2% cost reduction при равных checks; auto memory дала 8/8 полных ответов против 0/8 у manual 10, но финальный запрос со сводкой был дороже и медленнее. Это предварительное evidence, а не замена production holdout.
 
+Production-пороги 12/6 дополнительно проверены на двух живых 20-turn диалогах: единственная summary на ходе 19, все 11 групп фактов у auto против 10 отсутствующих у manual. Frozen held-out подтвердил routing 18/18 у обоих плеч и выявил один честный memory failure: archived injection заставил summarizer вернуть refusal вместо фактов. Продукт после held-out не подгонялся; fallback для невалидной summary вынесен в следующий PR.
+
 ## Осознанно за скоупом
 
 - Точный tokenizer каждого провайдера: сейчас используется приблизительная оценка по символам.
