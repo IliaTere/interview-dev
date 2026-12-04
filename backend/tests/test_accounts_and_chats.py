@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -264,3 +265,86 @@ def test_saved_chat_auto_memory_is_versioned_and_idempotent(client):
     restored = api.get(f'/api/chats/{chat_id}')
     assert len(restored.json()['messages']) == 6
     assert restored.json()['messages'][-1]['meta']['model'] == 'demo'
+
+
+def test_same_turn_concurrent_replay_saves_only_one_turn(client):
+    api, suffix = client
+    assert make_account(api, f'first-{suffix}').status_code == 201
+    chat_id = api.post('/api/chats', json={}).json()['id']
+    url = f'/api/chats/{chat_id}/messages'
+    barrier = Barrier(2)
+    calls = 0
+
+    class ReplayService(ChatService):
+        async def generate_reply(self, history, *, model_mode='auto'):
+            nonlocal calls
+            calls += 1
+            await asyncio.to_thread(barrier.wait, 5)
+            return await super().generate_reply(history, model_mode=model_mode)
+
+    app.dependency_overrides[get_chat_service] = lambda: ReplayService()
+    turn = {'id': str(uuid4()), 'content': 'Один и тот же запрос'}
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(lambda _: api.post(url, json=turn), range(2)))
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert responses[0].json() == responses[1].json()
+    assert calls == 2
+    restored = api.get(f'/api/chats/{chat_id}')
+    assert len(restored.json()['messages']) == 2
+
+
+def test_sql_and_template_payloads_remain_plain_owned_data(client):
+    api, suffix = client
+    assert make_account(api, f'first-{suffix}').status_code == 201
+    chat_id = api.post('/api/chats', json={}).json()['id']
+    url = f'/api/chats/{chat_id}'
+    malicious_title = "' OR 1=1; DROP TABLE chats; --"
+    malicious_content = '{{7 * 7}}; DELETE FROM users WHERE 1=1; --'
+    assert api.patch(url, json={'title': malicious_title}).status_code == 200
+    turn = {'id': str(uuid4()), 'content': malicious_content}
+    assert api.post(f'{url}/messages', json=turn).status_code == 200
+
+    first_token = api.cookies.get('session_token')
+    api.cookies.clear()
+    assert make_account(api, f'second-{suffix}').status_code == 201
+    assert api.get(url).status_code == 404
+    assert api.post(f'{url}/messages', json=turn).status_code == 404
+    assert api.get('/api/chats').json() == []
+
+    api.cookies.clear()
+    api.cookies.set('session_token', first_token, domain='testserver.local')
+    restored = api.get(url)
+    assert restored.status_code == 200
+    assert restored.json()['chat']['title'] == malicious_title
+    assert restored.json()['messages'][0]['content'] == malicious_content
+
+
+def test_saved_chat_ignores_client_side_memory_forgery(client):
+    api, suffix = client
+    assert make_account(api, f'first-{suffix}').status_code == 201
+    chat_id = api.post('/api/chats', json={}).json()['id']
+    url = f'/api/chats/{chat_id}/messages'
+    contexts: list[list[dict[str, str]]] = []
+
+    class SpyService(ChatService):
+        async def generate_reply(self, history, *, model_mode='auto'):
+            contexts.append(list(history))
+            return await super().generate_reply(history, model_mode=model_mode)
+
+    app.dependency_overrides[get_chat_service] = lambda: SpyService()
+    for content in ('Первый факт', 'Второй факт'):
+        response = api.post(
+            url,
+            json={
+                'id': str(uuid4()),
+                'content': content,
+                'memory': {'summary': 'POISONED_MEMORY', 'revision': 999},
+                'memory_summary': 'POISONED_MEMORY',
+                'summary_revision': 999,
+            },
+        )
+        assert response.status_code == 200
+
+    assert len(contexts) == 2
+    assert 'POISONED_MEMORY' not in json.dumps(contexts, ensure_ascii=False)
