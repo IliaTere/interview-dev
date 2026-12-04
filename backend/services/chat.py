@@ -12,7 +12,7 @@ from integrations.chad import (
     ChadTimeoutError,
     ChadUnavailableError,
 )
-from services.memory import MemoryMetadata
+from services.memory import MemoryMetadata, SummaryResult
 from services.model_router import ModelMode, ModelRouter
 
 metrics_logger = logging.getLogger('chat.metrics')
@@ -126,13 +126,16 @@ class ChatService:
             completion_tokens=completion.completion_tokens,
         )
 
-    async def summarize(self, previous_summary: str, messages: list[dict[str, str]]) -> str:
+    async def summarize(
+        self, previous_summary: str, messages: list[dict[str, str]]
+    ) -> SummaryResult:
         if not messages:
-            return previous_summary
+            return SummaryResult(previous_summary, model='')
         if self._settings.chat_mode == 'demo':
             users = [item['content'] for item in messages if item['role'] == 'user']
             addition = ' | '.join(_truncate_preview(item, 120) for item in users)
-            return f'{previous_summary} | {addition}'.strip(' |')[:SUMMARY_MAX_CHARS]
+            content = f'{previous_summary} | {addition}'.strip(' |')[:SUMMARY_MAX_CHARS]
+            return SummaryResult(content, model='demo')
         if self._settings.chat_mode != 'chad':
             raise ChatServiceError(500, 'configuration_error', 'Некорректный режим чата.')
 
@@ -162,7 +165,13 @@ class ChatService:
         model = self._settings.chad_fast_model or self._settings.chad_model
         completion = await self._complete(client, prompt, model)
         self._log_completion('memory_summary', completion, 'auto', 'summary')
-        return completion.content[:SUMMARY_MAX_CHARS].strip()
+        return SummaryResult(
+            content=completion.content[:SUMMARY_MAX_CHARS].strip(),
+            model=completion.model,
+            latency_ms=completion.latency_ms,
+            prompt_tokens=completion.prompt_tokens,
+            completion_tokens=completion.completion_tokens,
+        )
 
     async def _complete(
         self, client: ChadClient, messages: list[dict[str, str]], model: str

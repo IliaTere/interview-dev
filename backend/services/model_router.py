@@ -5,8 +5,9 @@ from typing import Literal
 ModelMode = Literal['auto', 'default']
 
 _CODE_PATTERN = re.compile(
-    r'```|\btraceback\b|\bstack trace\b|\bexception\b'
-    r'|^\s*(?:def|class|function)\s|\bselect\b.+\bfrom\b',
+    r'```|`[^`\n]+`|\btraceback\b|\bstack trace\b|\bexception\b'
+    r'|\b(?:def|function)\s+[A-Za-z_]\w*\s*\(|\bclass\s+[A-Za-z_]\w*'
+    r'|\bSQL\b|\bselect\b.+\bfrom\b',
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
 _COMPLEX_PATTERN = re.compile(

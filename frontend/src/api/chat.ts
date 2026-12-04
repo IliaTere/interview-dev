@@ -21,6 +21,11 @@ export interface MemoryMetadata {
   summarized_turns: number;
   summary_revision: number;
   summary?: string;
+  summary_updated?: boolean;
+  summary_model?: string;
+  summary_latency_ms?: number;
+  summary_prompt_tokens?: number;
+  summary_completion_tokens?: number;
 }
 
 export interface GenerationMetadata {

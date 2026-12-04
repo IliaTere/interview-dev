@@ -7,8 +7,19 @@ MAX_MEMORY_LIMIT = 100
 SUMMARY_TOKEN_RESERVE = 600
 
 
+@dataclass(frozen=True)
+class SummaryResult:
+    content: str
+    model: str
+    latency_ms: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+
 class Summarizer(Protocol):
-    async def summarize(self, previous_summary: str, messages: list[dict[str, str]]) -> str: ...
+    async def summarize(
+        self, previous_summary: str, messages: list[dict[str, str]]
+    ) -> SummaryResult: ...
 
 
 @dataclass(frozen=True)
@@ -25,6 +36,11 @@ class MemoryMetadata:
     summarized_turns: int
     summary_revision: int
     summary: str = ''
+    summary_updated: bool = False
+    summary_model: str | None = None
+    summary_latency_ms: int = 0
+    summary_prompt_tokens: int | None = None
+    summary_completion_tokens: int | None = None
 
     def as_dict(self, *, include_summary: bool = True) -> dict[str, object]:
         result: dict[str, object] = {
@@ -33,6 +49,11 @@ class MemoryMetadata:
             'retained_messages': self.retained_messages,
             'summarized_turns': self.summarized_turns,
             'summary_revision': self.summary_revision,
+            'summary_updated': self.summary_updated,
+            'summary_model': self.summary_model,
+            'summary_latency_ms': self.summary_latency_ms,
+            'summary_prompt_tokens': self.summary_prompt_tokens,
+            'summary_completion_tokens': self.summary_completion_tokens,
         }
         if include_summary:
             result['summary'] = self.summary
@@ -126,11 +147,13 @@ async def prepare_context(
         prefix_count = len(pairs) - retained_count
 
     summary = state.summary
+    summary_result: SummaryResult | None = None
     if prefix_count:
         archived_messages = [
             dict(message) for pair in pairs[:prefix_count] for message in pair
         ]
-        summary = await summarizer.summarize(summary, archived_messages)
+        summary_result = await summarizer.summarize(summary, archived_messages)
+        summary = summary_result.content
         if not summary.strip():
             raise ValueError('Модель вернула пустую сводку диалога.')
 
@@ -158,6 +181,11 @@ async def prepare_context(
         summarized_turns=next_state.revision,
         summary_revision=next_state.revision,
         summary=summary,
+        summary_updated=summary_result is not None,
+        summary_model=summary_result.model if summary_result else None,
+        summary_latency_ms=summary_result.latency_ms if summary_result else 0,
+        summary_prompt_tokens=summary_result.prompt_tokens if summary_result else None,
+        summary_completion_tokens=summary_result.completion_tokens if summary_result else None,
     )
     return PreparedContext(prompt_messages, next_state, metadata)
 

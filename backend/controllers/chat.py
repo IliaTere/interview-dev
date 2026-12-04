@@ -43,6 +43,11 @@ class MemoryMetadataPayload(BaseModel):
     summarized_turns: int
     summary_revision: int
     summary: str | None = None
+    summary_updated: bool = False
+    summary_model: str | None = None
+    summary_latency_ms: int = 0
+    summary_prompt_tokens: int | None = None
+    summary_completion_tokens: int | None = None
 
 
 class GenerationMetadata(BaseModel):

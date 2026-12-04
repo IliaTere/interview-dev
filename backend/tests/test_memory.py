@@ -1,4 +1,4 @@
-from services.memory import MemoryState, apply_sliding_window, prepare_context
+from services.memory import MemoryState, SummaryResult, apply_sliding_window, prepare_context
 from services.model_router import ModelRouter
 
 
@@ -6,9 +6,17 @@ class FakeSummarizer:
     def __init__(self) -> None:
         self.calls: list[tuple[str, list[dict[str, str]]]] = []
 
-    async def summarize(self, previous_summary: str, messages: list[dict[str, str]]) -> str:
+    async def summarize(
+        self, previous_summary: str, messages: list[dict[str, str]]
+    ) -> SummaryResult:
         self.calls.append((previous_summary, messages))
-        return 'Важные факты из старых ходов'
+        return SummaryResult(
+            'Важные факты из старых ходов',
+            model='fake-summary',
+            latency_ms=7,
+            prompt_tokens=11,
+            completion_tokens=3,
+        )
 
 
 def dialogue(turn_count: int, text_size: int = 20) -> list[dict[str, str]]:
@@ -45,6 +53,11 @@ async def test_auto_memory_compacts_old_turns_and_keeps_complete_recent_pairs() 
     assert prepared.messages[1:] == history[-5:]
     assert prepared.metadata.retained_messages == 5
     assert prepared.metadata.summarized_turns == 4
+    assert prepared.metadata.summary_updated is True
+    assert prepared.metadata.summary_model == 'fake-summary'
+    assert prepared.metadata.summary_latency_ms == 7
+    assert prepared.metadata.summary_prompt_tokens == 11
+    assert prepared.metadata.summary_completion_tokens == 3
 
 
 async def test_auto_memory_batches_summary_updates() -> None:
@@ -134,7 +147,13 @@ def test_model_router_selects_fast_model_for_simple_requests() -> None:
 def test_model_router_selects_quality_model_for_complex_requests() -> None:
     router = ModelRouter('quality', 'fast')
 
-    for content in ('Проанализируй архитектуру', '```python\ndef broken(): ...\n```', 'я' * 1300):
+    for content in (
+        'Проанализируй архитектуру',
+        '```python\ndef broken(): ...\n```',
+        'Исправь inline-код `def add(a, b): return a - b`',
+        'Напиши параметризованный SQL-запрос',
+        'я' * 1300,
+    ):
         assert router.route([{'role': 'user', 'content': content}]).model == 'quality'
 
 

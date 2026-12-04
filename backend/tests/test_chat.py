@@ -353,6 +353,8 @@ def test_auto_memory_summary_round_trip(
     assert first.status_code == 200
     first_memory = first.json()['meta']['memory']
     assert first_memory['summary_revision'] == 1
+    assert first_memory['summary_updated'] is True
+    assert first_memory['summary_model'] == 'demo'
     assert 'Меня зовут Илья' in first_memory['summary']
 
     second = client.post(
@@ -389,3 +391,67 @@ def test_auto_memory_rejects_mismatched_client_revision(
     )
     assert response.status_code == 422
     assert response.json()['code'] == 'invalid_memory_state'
+
+
+def test_summary_usage_is_attached_to_chat_response(client: TestClient) -> None:
+    calls: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        calls.append(body)
+        first_message = body['messages'][0]
+        is_summary = first_message['role'] == 'system' and 'Ты ведёшь' in first_message['content']
+        return httpx.Response(
+            200,
+            json={
+                'choices': [
+                    {
+                        'message': {
+                            'role': 'assistant',
+                            'content': 'Сжатая память' if is_summary else 'Основной ответ',
+                        }
+                    }
+                ],
+                'usage': (
+                    {'prompt_tokens': 100, 'completion_tokens': 20}
+                    if is_summary
+                    else {'prompt_tokens': 50, 'completion_tokens': 5}
+                ),
+            },
+        )
+
+    settings = Settings(
+        chat_mode='chad',
+        chad_api_key='test-key',
+        chad_model='quality',
+        chad_fast_model='fast',
+        chad_api_base_url='https://ask.chadgpt.ru/api/v1',
+        chad_timeout_seconds=10,
+        context_recent_turns=1,
+        summary_batch=1,
+    )
+    chad = ChadClient(
+        api_key=settings.chad_api_key,
+        model=settings.chad_model,
+        transport=httpx.MockTransport(handler),
+    )
+    app.dependency_overrides[get_chat_service] = lambda: ChatService(settings, chad)
+    history = [
+        {'role': 'user', 'content': 'Первый'},
+        {'role': 'assistant', 'content': 'Ответ 1'},
+        {'role': 'user', 'content': 'Второй'},
+        {'role': 'assistant', 'content': 'Ответ 2'},
+        {'role': 'user', 'content': 'Третий'},
+    ]
+
+    response = client.post('/api/chat', json={'messages': history})
+
+    assert response.status_code == 200
+    assert len(calls) == 2
+    memory = response.json()['meta']['memory']
+    assert memory['summary_updated'] is True
+    assert memory['summary_model'] == 'fast'
+    assert memory['summary_prompt_tokens'] == 100
+    assert memory['summary_completion_tokens'] == 20
+    assert response.json()['meta']['prompt_tokens'] == 50
+    assert response.json()['meta']['completion_tokens'] == 5
