@@ -206,3 +206,7 @@ export TEST_DATABASE_URL=postgresql+asyncpg://127.0.0.1/interview_chat_test
 DATABASE_URL="$TEST_DATABASE_URL" uv run --locked alembic upgrade head
 uv run --locked pytest -v
 ```
+
+## Security и paired A/B evaluation
+
+Adversarial-проверки входят в backend-тесты. Воспроизводимый замер маршрутизации и памяти с рублёвой стоимостью, quality checks и paired confidence intervals описан в [backend/evals/README.md](backend/evals/README.md); методология и результаты — в [EVALUATION.md](EVALUATION.md).
