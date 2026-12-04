@@ -17,12 +17,14 @@ function formatLatency(milliseconds: number): string {
 }
 
 export const MessageList = observer(({ store }: MessageListProps) => {
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const feedRef = useRef<HTMLElement | null>(null);
   const messages = store.visibleMessages;
   const windowStart = store.memoryWindowStartIndex;
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const feed = feedRef.current;
+    if (!feed) return;
+    feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
   }, [messages.length, store.isLoading]);
 
   const dividerLabel =
@@ -31,7 +33,7 @@ export const MessageList = observer(({ store }: MessageListProps) => {
       : `Граница окна памяти · до ${formatMessageCount(store.memoryLimit)} · целые ходы`;
 
   return (
-    <section className={styles.feed} aria-label="История диалога">
+    <section ref={feedRef} className={styles.feed} aria-label="История диалога">
       {messages.length === 0 ? (
         <div className={styles.emptyState}>
           Задайте вопрос или опишите задачу, чтобы начать диалог.
@@ -86,7 +88,6 @@ export const MessageList = observer(({ store }: MessageListProps) => {
         </div>
       )}
 
-      <div ref={bottomRef} />
     </section>
   );
 });

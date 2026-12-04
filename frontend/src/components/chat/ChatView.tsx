@@ -24,6 +24,7 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
   );
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
     store.hydrateMemoryLimit();
@@ -32,6 +33,26 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
   useEffect(() => {
     if (account) void store.loadChats();
   }, [account, store]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    const media = window.matchMedia('(max-width: 620px)');
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setSidebarOpen(false);
+    };
+    const handleMediaChange = () => {
+      if (!media.matches) setSidebarOpen(false);
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    media.addEventListener('change', handleMediaChange);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+      media.removeEventListener('change', handleMediaChange);
+    };
+  }, [sidebarOpen]);
 
   async function signOut() {
     if (signingOut || store.busy) return;
@@ -52,11 +73,44 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
   return (
     <div className={account ? styles.workspace : undefined}>
       {account && (
-        <ChatSidebar account={account} store={store} signingOut={signingOut} onSignOut={() => void signOut()} />
+        <>
+          <ChatSidebar
+            account={account}
+            store={store}
+            signingOut={signingOut}
+            open={sidebarOpen}
+            onSignOut={() => void signOut()}
+            onClose={() => setSidebarOpen(false)}
+          />
+          {sidebarOpen && (
+            <button
+              type="button"
+              className={styles.sidebarBackdrop}
+              aria-label="Закрыть меню"
+              onClick={() => setSidebarOpen(false)}
+            />
+          )}
+        </>
       )}
       <main className={styles.shell}>
         <header className={styles.header}>
-          <h1 className={styles.title}>{activeChat?.title ?? 'AI-ассистент'}</h1>
+          {account && (
+            <button
+              type="button"
+              className={styles.menuButton}
+              aria-label="Открыть список чатов"
+              aria-controls="chat-sidebar"
+              aria-expanded={sidebarOpen}
+              onClick={() => setSidebarOpen(true)}
+            >
+              <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+                <path d="M3 5h14M3 10h14M3 15h14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
+          <h1 className={styles.title} title={activeChat?.title}>
+            {activeChat?.title ?? 'AI-ассистент'}
+          </h1>
         </header>
 
         <MessageList store={store} />
