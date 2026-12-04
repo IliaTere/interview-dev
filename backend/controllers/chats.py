@@ -6,12 +6,13 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
-from controllers.chat import ChatMessage, get_chat_service
+from controllers.chat import ChatMessage, GenerationMetadata, get_chat_service
 from models import Chat, ChatTurn
 from services.accounts import SESSION_COOKIE, AccountService
 from services.chat import ChatService
 from services.chat_storage import ChatStorage
 from services.memory import MAX_MEMORY_LIMIT, MIN_MEMORY_LIMIT
+from services.model_router import ModelMode
 
 router = APIRouter(prefix='/api/chats', tags=['chats'], route_class=DishkaRoute)
 
@@ -29,11 +30,13 @@ class ChatSummary(BaseModel):
 
     id: UUID
     title: str
+    revision: int
     updated_at: datetime
 
 
 class SavedMessage(ChatMessage):
     id: str
+    meta: GenerationMetadata | None = None
 
 
 class ChatDetail(BaseModel):
@@ -69,6 +72,7 @@ class SendTurn(BaseModel):
     memory_limit: StrictInt | None = Field(
         default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT
     )
+    model_mode: ModelMode = 'auto'
 
 
 def _detail(chat: Chat, turns: list[ChatTurn]) -> ChatDetail:
@@ -78,7 +82,14 @@ def _detail(chat: Chat, turns: list[ChatTurn]) -> ChatDetail:
             (
                 SavedMessage(id=f'{turn.id}-user', role='user', content=turn.user_content),
                 SavedMessage(
-                    id=f'{turn.id}-assistant', role='assistant', content=turn.assistant_content
+                    id=f'{turn.id}-assistant',
+                    role='assistant',
+                    content=turn.assistant_content,
+                    meta=(
+                        GenerationMetadata.model_validate(turn.generation)
+                        if turn.generation
+                        else None
+                    ),
                 ),
             )
         )
@@ -140,5 +151,6 @@ async def send_message(
             payload.content,
             service,
             memory_limit=payload.memory_limit,
+            model_mode=payload.model_mode,
         )
     )

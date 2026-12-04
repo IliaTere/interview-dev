@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -34,6 +34,8 @@ class Chat(Base):
     owner_id: Mapped[UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
     title: Mapped[str] = mapped_column(String(80))
     revision: Mapped[int] = mapped_column(server_default='0')
+    memory_summary: Mapped[str] = mapped_column(Text, server_default='')
+    summary_revision: Mapped[int] = mapped_column(server_default='0')
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -49,3 +51,4 @@ class ChatTurn(Base):
     position: Mapped[int]
     user_content: Mapped[str] = mapped_column(Text)
     assistant_content: Mapped[str] = mapped_column(Text)
+    generation: Mapped[dict[str, object] | None] = mapped_column(JSON)

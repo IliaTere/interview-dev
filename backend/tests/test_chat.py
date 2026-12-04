@@ -169,11 +169,14 @@ def test_chad_mode_success_with_mock_transport(client: TestClient) -> None:
         },
     )
     assert resp.status_code == 200
-    assert resp.json() == {'message': {'role': 'assistant', 'content': 'Ответ от модели Chad'}}
+    assert resp.json()['message'] == {'role': 'assistant', 'content': 'Ответ от модели Chad'}
+    assert resp.json()['meta']['model'] == 'gpt-4.1-mini'
+    assert resp.json()['meta']['route_reason'] == 'simple_request'
+    assert resp.json()['meta']['memory']['mode'] == 'auto'
     assert captured['url'] == 'https://ask.chadgpt.ru/api/v1/chat/completions'
     assert captured['auth'] == 'Bearer sk-chad-secret-test'
     assert captured['body'] == {
-        'model': 'gpt-6.2-sol',
+        'model': 'gpt-4.1-mini',
         'messages': [
             {'role': 'user', 'content': 'Привет'},
             {'role': 'assistant', 'content': 'Здравствуйте!'},
@@ -326,3 +329,59 @@ def test_validation_rejects_invalid_memory_limit(
     )
     assert resp.status_code == 422
     assert resp.json()['code'] == 'validation_error'
+
+
+def test_auto_memory_summary_round_trip(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    monkeypatch.setenv('CONTEXT_RECENT_TURNS', '1')
+    monkeypatch.setenv('SUMMARY_BATCH', '1')
+    history = [
+        {'role': 'user', 'content': 'Меня зовут Илья'},
+        {'role': 'assistant', 'content': 'Запомнил'},
+        {'role': 'user', 'content': 'Я пишу на Python'},
+        {'role': 'assistant', 'content': 'Понял'},
+        {'role': 'user', 'content': 'Продолжим'},
+    ]
+
+    first = client.post('/api/chat', json={'messages': history})
+    assert first.status_code == 200
+    first_memory = first.json()['meta']['memory']
+    assert first_memory['summary_revision'] == 1
+    assert 'Меня зовут Илья' in first_memory['summary']
+
+    second = client.post(
+        '/api/chat',
+        json={
+            'messages': [
+                *history,
+                first.json()['message'],
+                {'role': 'user', 'content': 'Что дальше?'},
+            ],
+            'memory': {
+                'summary': first_memory['summary'],
+                'revision': first_memory['summary_revision'],
+            },
+        },
+    )
+    assert second.status_code == 200
+    second_memory = second.json()['meta']['memory']
+    assert second_memory['summary_revision'] == 2
+    assert 'Меня зовут Илья' in second_memory['summary']
+    assert 'Я пишу на Python' in second_memory['summary']
+
+
+def test_auto_memory_rejects_mismatched_client_revision(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    response = client.post(
+        '/api/chat',
+        json={
+            'messages': [{'role': 'user', 'content': 'Привет'}],
+            'memory': {'summary': 'Чужое состояние', 'revision': 2},
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()['code'] == 'invalid_memory_state'

@@ -7,6 +7,9 @@ from dotenv import load_dotenv
 
 DEFAULT_CHAD_API_BASE_URL = 'https://ask.chadgpt.ru/api/v1'
 DEFAULT_CHAD_TIMEOUT_SECONDS = '30'
+DEFAULT_CONTEXT_TOKEN_BUDGET = 6000
+DEFAULT_RECENT_TURNS = 12
+DEFAULT_SUMMARY_BATCH = 6
 
 
 @dataclass(frozen=True)
@@ -16,6 +19,10 @@ class Settings:
     chad_model: str
     chad_api_base_url: str
     chad_timeout_seconds: float
+    chad_fast_model: str = 'gpt-4.1-mini'
+    context_token_budget: int = DEFAULT_CONTEXT_TOKEN_BUDGET
+    context_recent_turns: int = DEFAULT_RECENT_TURNS
+    summary_batch: int = DEFAULT_SUMMARY_BATCH
 
 
 def load_env_files() -> None:
@@ -43,11 +50,24 @@ def _parse_timeout(raw_value: str) -> float:
     return timeout
 
 
+def _parse_positive_int(name: str, default: int) -> int:
+    raw_value = os.environ.get(name, str(default)).strip() or str(default)
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        message = f'Некорректное значение {name}: ожидается целое число больше нуля.'
+        raise ValueError(message) from exc
+    if value <= 0:
+        raise ValueError(f'Некорректное значение {name}: ожидается целое число больше нуля.')
+    return value
+
+
 def load_settings() -> Settings:
     """Build immutable settings from current process environment variables."""
     chat_mode = os.environ.get('CHAT_MODE', 'demo').strip().lower()
     chad_api_key = os.environ.get('CHAD_API_KEY', '').strip()
     chad_model = os.environ.get('CHAD_MODEL', '').strip()
+    chad_fast_model = os.environ.get('CHAD_FAST_MODEL', 'gpt-4.1-mini').strip()
     chad_api_base_url = (
         os.environ.get('CHAD_API_BASE_URL', DEFAULT_CHAD_API_BASE_URL).strip().rstrip('/')
         or DEFAULT_CHAD_API_BASE_URL
@@ -61,4 +81,10 @@ def load_settings() -> Settings:
         chad_model=chad_model,
         chad_api_base_url=chad_api_base_url,
         chad_timeout_seconds=chad_timeout_seconds,
+        chad_fast_model=chad_fast_model,
+        context_token_budget=_parse_positive_int(
+            'CONTEXT_TOKEN_BUDGET', DEFAULT_CONTEXT_TOKEN_BUDGET
+        ),
+        context_recent_turns=_parse_positive_int('CONTEXT_RECENT_TURNS', DEFAULT_RECENT_TURNS),
+        summary_batch=_parse_positive_int('SUMMARY_BATCH', DEFAULT_SUMMARY_BATCH),
     )

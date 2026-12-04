@@ -9,11 +9,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
+from config import Settings
 from controllers.chat import get_chat_service
 from db import create_engine
 from main import app
 from models import User
-from services.chat import ChatService, ChatServiceError
+from services.chat import ChatService, ChatServiceError, GenerationResult
 
 
 @pytest.fixture
@@ -102,7 +103,7 @@ def test_persistent_history_retries_and_owner_isolation(client):
     url = f'/api/chats/{chat_id}'
     turn = {'id': str(uuid4()), 'content': 'Первый вопрос'}
 
-    async def unavailable(*_):
+    async def unavailable(*_, **__):
         raise ChatServiceError(503, 'chad_unavailable', 'Попробуйте ещё раз.')
 
     service = ChatService()
@@ -143,33 +144,34 @@ def test_persistent_history_retries_and_owner_isolation(client):
     assert api.get('/api/chats').json() == []
 
 
-def test_concurrent_turn_can_retry_against_current_history(client):
+def test_concurrent_turn_retries_against_current_history(client):
     api, suffix = client
     assert make_account(api, f'first-{suffix}').status_code == 201
     chat_id = api.post('/api/chats', json={}).json()['id']
     url = f'/api/chats/{chat_id}/messages'
     barrier = Barrier(2)
     original_service = ChatService()
+    calls = 0
 
     class ConcurrentChatService(ChatService):
-        async def generate_reply(self, history):
-            await asyncio.to_thread(barrier.wait, 5)
-            return await original_service.generate_reply(history)
+        async def generate_reply(self, history, *, model_mode='auto'):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                await asyncio.to_thread(barrier.wait, 5)
+            return await original_service.generate_reply(history, model_mode=model_mode)
 
     app.dependency_overrides[get_chat_service] = lambda: ConcurrentChatService()
     turns = [{'id': str(uuid4()), 'content': content} for content in ('Первый', 'Второй')]
     with ThreadPoolExecutor(max_workers=2) as executor:
         responses = list(executor.map(lambda turn: api.post(url, json=turn), turns))
-    assert sorted(response.status_code for response in responses) == [200, 409]
-    conflict = next(
-        index for index, response in enumerate(responses) if response.status_code == 409
-    )
-    assert responses[conflict].json()['code'] == 'chat_changed'
+    assert [response.status_code for response in responses] == [200, 200]
+    assert calls == 3
+    assert sorted(len(response.json()['messages']) for response in responses) == [2, 4]
     app.dependency_overrides.clear()
-    retry = api.post(url, json=turns[conflict])
-    assert retry.status_code == 200, retry.text
-    assert len(retry.json()['messages']) == 4
-    assert 'сообщений в контексте: 3' in retry.json()['messages'][-1]['content']
+    restored = api.get(f'/api/chats/{chat_id}')
+    assert restored.status_code == 200
+    assert len(restored.json()['messages']) == 4
 
 
 def test_saved_chat_applies_sliding_window_while_keeping_full_history(client):
@@ -181,9 +183,17 @@ def test_saved_chat_applies_sliding_window_while_keeping_full_history(client):
     seen_contexts: list[list[dict[str, str]]] = []
 
     class SpyChatService(ChatService):
-        async def generate_reply(self, history: list[dict[str, str]]) -> str:
+        async def generate_reply(
+            self, history: list[dict[str, str]], *, model_mode='auto'
+        ) -> GenerationResult:
             seen_contexts.append(list(history))
-            return f'Ответ #{len(seen_contexts)} (контекст: {len(history)})'
+            return GenerationResult(
+                content=f'Ответ #{len(seen_contexts)} (контекст: {len(history)})',
+                model='test',
+                model_mode=model_mode,
+                route_reason='test',
+                latency_ms=1,
+            )
 
     app.dependency_overrides[get_chat_service] = lambda: SpyChatService()
 
@@ -208,3 +218,49 @@ def test_saved_chat_applies_sliding_window_while_keeping_full_history(client):
     assert len(api.get(f'/api/chats/{chat_id}').json()['messages']) == 8
     invalid = api.post(url, json={'id': str(uuid4()), 'content': 'Ок', 'memory_limit': 0})
     assert invalid.status_code == 422
+
+
+def test_saved_chat_auto_memory_is_versioned_and_idempotent(client):
+    api, suffix = client
+    assert make_account(api, f'first-{suffix}').status_code == 201
+    chat_id = api.post('/api/chats', json={}).json()['id']
+    url = f'/api/chats/{chat_id}/messages'
+    settings = Settings(
+        chat_mode='demo',
+        chad_api_key='',
+        chad_model='',
+        chad_api_base_url='',
+        chad_timeout_seconds=1,
+        context_recent_turns=1,
+        summary_batch=1,
+    )
+    contexts: list[list[dict[str, str]]] = []
+
+    class MemoryChatService(ChatService):
+        async def generate_reply(self, history, *, model_mode='auto'):
+            contexts.append(list(history))
+            return await super().generate_reply(history, model_mode=model_mode)
+
+    app.dependency_overrides[get_chat_service] = lambda: MemoryChatService(settings)
+    turns = [
+        {'id': str(uuid4()), 'content': content}
+        for content in ('Меня зовут Илья', 'Я пишу на Python', 'Что ты помнишь?')
+    ]
+    responses = [api.post(url, json=turn) for turn in turns]
+
+    assert all(response.status_code == 200 for response in responses)
+    assert contexts[2][0]['role'] == 'system'
+    assert 'Меня зовут Илья' in contexts[2][0]['content']
+    assert responses[-1].json()['chat']['revision'] == 3
+    memory = responses[-1].json()['messages'][-1]['meta']['memory']
+    assert memory['summary_revision'] == 1
+    assert memory['summarized_turns'] == 1
+
+    retry = api.post(url, json=turns[-1])
+    assert retry.status_code == 200
+    assert retry.json() == responses[-1].json()
+    assert len(contexts) == 3
+
+    restored = api.get(f'/api/chats/{chat_id}')
+    assert len(restored.json()['messages']) == 6
+    assert restored.json()['messages'][-1]['meta']['model'] == 'demo'
