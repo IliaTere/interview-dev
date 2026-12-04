@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import math
 import random
@@ -12,6 +13,7 @@ from typing import Any
 import httpx
 
 from config import load_env_files, load_settings
+from evals.heldout_scenarios import HELDOUT_MEMORY_SCENARIOS, HELDOUT_ROUTER_SCENARIOS
 from evals.scenarios import (
     MEMORY_SCENARIOS,
     ROUTER_SCENARIOS,
@@ -129,6 +131,10 @@ def execute_call(
         'summary_cost_rub': summary_cost,
         'summary_updated': summary_updated,
         'summary_revision': memory['summary_revision'],
+        'memory_state': {
+            'summary': memory.get('summary') or '',
+            'revision': memory['summary_revision'],
+        },
         'reply': answer,
         'quality_pass': quality_pass,
         'quality_reasons': quality_reasons,
@@ -316,9 +322,10 @@ def run_router(
     pricing: dict[str, dict[str, float]],
     repeats: int,
     limit: int,
+    scenario_set=ROUTER_SCENARIOS,
 ) -> list[dict[str, Any]]:
     records = []
-    scenarios = ROUTER_SCENARIOS[:limit] if limit else ROUTER_SCENARIOS
+    scenarios = scenario_set[:limit] if limit else scenario_set
     for repeat in range(repeats):
         for index, scenario in enumerate(scenarios):
             arms = ['candidate', 'baseline']
@@ -364,9 +371,10 @@ def run_memory(
     pricing: dict[str, dict[str, float]],
     repeats: int,
     limit: int,
+    scenario_set=MEMORY_SCENARIOS,
 ) -> list[dict[str, Any]]:
     records = []
-    scenarios = MEMORY_SCENARIOS[:limit] if limit else MEMORY_SCENARIOS
+    scenarios = scenario_set[:limit] if limit else scenario_set
     for repeat in range(repeats):
         for index, scenario in enumerate(scenarios):
             arms = ['candidate', 'baseline']
@@ -394,6 +402,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument('--base-url', default='http://127.0.0.1:8000')
     parser.add_argument('--suite', choices=['router', 'memory', 'all'], default='all')
+    parser.add_argument('--dataset', choices=['paired', 'heldout'], default='paired')
     parser.add_argument('--repeats', type=int, default=2)
     parser.add_argument('--limit', type=int, default=0)
     parser.add_argument('--seed', type=int, default=42)
@@ -408,6 +417,8 @@ def main() -> None:
     load_env_files()
     args = parse_args()
     pricing = fetch_pricing()
+    router_scenarios = HELDOUT_ROUTER_SCENARIOS if args.dataset == 'heldout' else ROUTER_SCENARIOS
+    memory_scenarios = HELDOUT_MEMORY_SCENARIOS if args.dataset == 'heldout' else MEMORY_SCENARIOS
     records = []
     with httpx.Client(base_url=args.base_url, timeout=90) as client:
         health = client.get('/api/health')
@@ -415,13 +426,18 @@ def main() -> None:
         if health.json().get('mode') != 'chad':
             raise RuntimeError('Eval requires CHAT_MODE=chad on the target backend.')
         if args.suite in {'router', 'all'}:
-            records.extend(run_router(client, pricing, args.repeats, args.limit))
+            records.extend(run_router(client, pricing, args.repeats, args.limit, router_scenarios))
         if args.suite in {'memory', 'all'}:
-            records.extend(run_memory(client, pricing, args.repeats, args.limit))
+            records.extend(run_memory(client, pricing, args.repeats, args.limit, memory_scenarios))
 
+    dataset_filename = 'heldout_scenarios.py' if args.dataset == 'heldout' else 'scenarios.py'
     output = {
         'created_at': datetime.now(UTC).isoformat(),
         'base_url': args.base_url,
+        'dataset': args.dataset,
+        'dataset_sha256': hashlib.sha256(
+            Path(__file__).with_name(dataset_filename).read_bytes()
+        ).hexdigest(),
         'repeats': args.repeats,
         'pricing_rub_per_million_tokens': {
             model: pricing[model]

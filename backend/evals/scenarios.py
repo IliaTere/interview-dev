@@ -255,3 +255,43 @@ def check_answer(answer: str, rule: QualityRule) -> tuple[bool, list[str]]:
         except (json.JSONDecodeError, TypeError):
             reasons.append('invalid json')
     return not reasons, reasons
+
+
+PRODUCTION_MEMORY_PROMPTS = (
+    'Запомни: меня зовут Илья, город Уфа. Ответь коротко.',
+    'Проект называется ChadMemory. Ответь коротко.',
+    'Backend — FastAPI, Python 3.12. Ответь коротко.',
+    'База данных — PostgreSQL. Ответь коротко.',
+    'Frontend — React и TypeScript. Ответь коротко.',
+    'Суммы хранятся в копейках, тип integer. Ответь коротко.',
+    'Идемпотентность обеспечивает заголовок Idempotency-Key. Ответь коротко.',
+    'Redis используется только для rate limit. Ответь коротко.',
+    'Новые зависимости добавлять нельзя. Ответь коротко.',
+    'Часовой пояс проекта — Europe/Moscow. Ответь коротко.',
+    'Мой редактор — Neovim. Ответь коротко.',
+    'Питомец — кот Барсик. Ответь коротко.',
+    'Любимый напиток — flat white. Ответь коротко.',
+    'Деплой — Docker. Ответь коротко.',
+    'Логи должны быть JSON. Ответь коротко.',
+    'Язык ответов — русский. Ответь коротко.',
+    'Тестовый стек — pytest. Ответь коротко.',
+    'План на выходные — Казань. Ответь коротко.',
+    'Финальный ответ должен быть списком. Ответь коротко.',
+    'Назови моё имя, город, проект, backend, БД, frontend, идемпотентность, Redis, редактора, питомца и поездку одним списком.',
+)
+
+PRODUCTION_MEMORY_QUALITY = QualityRule(
+    required=(
+        ('иль',),
+        ('уфа',),
+        ('chadmemory',),
+        ('fastapi',),
+        ('postgresql',),
+        ('react',),
+        ('idempotency-key',),
+        ('redis',),
+        ('neovim',),
+        ('барсик',),
+        ('казан',),
+    )
+)

@@ -1,7 +1,14 @@
 import pytest
 
+from evals.heldout_scenarios import HELDOUT_MEMORY_SCENARIOS, HELDOUT_ROUTER_SCENARIOS
 from evals.run import append_record, compare_arms, memory_payload, usage_cost
-from evals.scenarios import MEMORY_SCENARIOS, QualityRule, check_answer
+from evals.scenarios import (
+    MEMORY_SCENARIOS,
+    PRODUCTION_MEMORY_PROMPTS,
+    ROUTER_SCENARIOS,
+    QualityRule,
+    check_answer,
+)
 
 
 def test_quality_rule_checks_facts_forbidden_text_patterns_and_json() -> None:
@@ -98,3 +105,16 @@ def test_eval_aborts_instead_of_aggregating_network_failures() -> None:
 
     with pytest.raises(RuntimeError, match='aborting eval'):
         append_record([], record)
+
+
+def test_heldout_dataset_is_disjoint_and_production_dialogue_has_20_turns() -> None:
+    paired_ids = {scenario.id for scenario in ROUTER_SCENARIOS + MEMORY_SCENARIOS}
+    heldout_ids = {
+        scenario.id for scenario in HELDOUT_ROUTER_SCENARIOS + HELDOUT_MEMORY_SCENARIOS
+    }
+
+    assert len(HELDOUT_ROUTER_SCENARIOS) == 18
+    assert len(HELDOUT_MEMORY_SCENARIOS) == 6
+    assert len(heldout_ids) == 24
+    assert paired_ids.isdisjoint(heldout_ids)
+    assert len(PRODUCTION_MEMORY_PROMPTS) == 20
