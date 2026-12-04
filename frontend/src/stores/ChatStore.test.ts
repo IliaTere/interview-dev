@@ -170,7 +170,7 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
 });
 
 describe('ChatStore sliding window memory', () => {
-  test('slices outgoing history to the last N messages while keeping full UI transcript', async () => {
+  test('sends full history and an explicit limit in manual mode while keeping full UI transcript', async () => {
     const calls: Array<{ history: ChatMessage[]; memoryLimit?: number }> = [];
     const store = new ChatStore(async (history, memoryLimit) => {
       calls.push({ history: history.map((item) => ({ ...item })), memoryLimit });
@@ -201,6 +201,8 @@ describe('ChatStore sliding window memory', () => {
     });
     expect(calls[2]).toEqual({
       history: [
+        { role: 'user', content: 'Первый' },
+        { role: 'assistant', content: 'Ответ 1' },
         { role: 'user', content: 'Второй' },
         { role: 'assistant', content: 'Ответ 2' },
         { role: 'user', content: 'Третий' },
@@ -219,7 +221,15 @@ describe('ChatStore sliding window memory', () => {
     await store.sendMessage();
 
     expect(calls[3]).toEqual({
-      history: [{ role: 'user', content: 'Четвёртый' }],
+      history: [
+        { role: 'user', content: 'Первый' },
+        { role: 'assistant', content: 'Ответ 1' },
+        { role: 'user', content: 'Второй' },
+        { role: 'assistant', content: 'Ответ 2' },
+        { role: 'user', content: 'Третий' },
+        { role: 'assistant', content: 'Ответ 3' },
+        { role: 'user', content: 'Четвёртый' },
+      ],
       memoryLimit: 1,
     });
     expect(store.visibleMessages).toHaveLength(8);
@@ -304,4 +314,25 @@ test('forwards versioned memory state and selected model mode in auto mode', asy
   expect(store.memoryState).toEqual({ summary: 'Сводка 2', revision: 2 });
   expect(store.messages.at(-1)?.meta?.model).toBe('fast-model');
   expect(store.lastMemoryMetadata?.estimated_tokens).toBe(42);
+});
+
+
+test('manual even window sends valid full history and keeps UI on turn boundaries', async () => {
+  const calls: ChatMessage[][] = [];
+  const store = new ChatStore(async (history) => {
+    calls.push(history);
+    return { role: 'assistant', content: `Ответ ${calls.length}` };
+  });
+  store.setMemoryMode('manual');
+  store.setMemoryLimit(4);
+
+  for (const content of ['Первый', 'Второй', 'Третий', 'Четвёртый']) {
+    store.setInput(content);
+    await store.sendMessage();
+  }
+
+  expect(calls.map((history) => history.length)).toEqual([1, 3, 5, 7]);
+  expect(calls.every((history) => history[0].role === 'user')).toBe(true);
+  expect(store.memoryWindowStartIndex).toBe(6);
+  expect(store.retainedHistoryCount).toBe(2);
 });

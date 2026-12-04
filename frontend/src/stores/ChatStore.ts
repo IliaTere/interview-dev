@@ -83,11 +83,13 @@ export class ChatStore {
     const visible = this.visibleMessages;
     if (visible.length === 0) return 0;
     const retained = this.pendingMessage ? this.memoryLimit : Math.max(0, this.memoryLimit - 1);
-    return Math.max(0, visible.length - retained);
+    const start = Math.max(0, visible.length - retained);
+    return visible[start]?.role === 'assistant' ? start + 1 : start;
   }
 
   get retainedHistoryCount(): number {
-    return Math.min(this.messages.length, Math.max(0, this.memoryLimit - 1));
+    if (this.memoryMode === 'auto') return 0;
+    return Math.max(0, this.messages.length - this.memoryWindowStartIndex);
   }
 
   get lastMemoryMetadata(): MemoryMetadata | null {
@@ -242,9 +244,7 @@ export class ChatStore {
         });
       } else {
         const fullHistory = [...this.messages, userMessage];
-        const history = (
-          this.memoryMode === 'manual' ? fullHistory.slice(-this.memoryLimit) : fullHistory
-        ).map(({ role, content }) => ({ role, content }));
+        const history = fullHistory.map(({ role, content }) => ({ role, content }));
         const memoryLimit = this.memoryMode === 'manual' ? this.memoryLimit : undefined;
         const result = await this.sendChat(
           history,

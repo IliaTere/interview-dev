@@ -28,7 +28,7 @@ export const MessageList = observer(({ store }: MessageListProps) => {
   const dividerLabel =
     store.memoryLimit === 1 && !store.pendingMessage
       ? 'Выше — вне памяти · следующий запрос без истории'
-      : `Граница окна памяти · последние ${formatMessageCount(store.memoryLimit)}`;
+      : `Граница окна памяти · до ${formatMessageCount(store.memoryLimit)} · целые ходы`;
 
   return (
     <section className={styles.feed} aria-label="История диалога">

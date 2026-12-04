@@ -1,4 +1,4 @@
-from services.memory import MemoryState, prepare_context
+from services.memory import MemoryState, apply_sliding_window, prepare_context
 from services.model_router import ModelRouter
 
 
@@ -144,3 +144,12 @@ def test_model_router_supports_default_holdout_and_single_model_setup() -> None:
 
     assert router.route(messages, 'default').model == 'quality'
     assert ModelRouter('quality').route(messages).model == 'quality'
+
+
+def test_manual_window_drops_orphaned_assistant_from_even_limit() -> None:
+    history = dialogue(3)
+
+    selected = apply_sliding_window(history, 4)
+
+    assert selected == history[-3:]
+    assert [message['role'] for message in selected] == ['user', 'assistant', 'user']

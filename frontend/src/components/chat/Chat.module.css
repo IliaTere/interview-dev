@@ -319,6 +319,7 @@
 .sendButton {
   flex-shrink: 0;
   height: 36px;
+  margin-left: auto;
   padding: 0 16px;
   border: none;
   border-radius: 10px;

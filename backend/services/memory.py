@@ -56,12 +56,15 @@ def apply_sliding_window(
     messages: list[dict[str, str]],
     limit: int | None,
 ) -> list[dict[str, str]]:
-    """Return at most the last `limit` messages from history (sliding window)."""
+    """Return at most the last `limit` messages without splitting a dialogue turn."""
     if limit is None:
         return messages
     if limit < MIN_MEMORY_LIMIT:
         raise ValueError(f'memory_limit must be >= {MIN_MEMORY_LIMIT}')
-    return messages[-limit:]
+    selected = messages[-limit:]
+    if selected and selected[0]['role'] == 'assistant':
+        return selected[1:]
+    return selected
 
 
 def memory_suffix(messages: list[dict[str, str]], revision: int) -> list[dict[str, str]]:

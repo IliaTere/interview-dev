@@ -313,6 +313,10 @@ def test_sliding_window_memory_limit_trims_messages_sent_to_model(client: TestCl
     assert resp_single.status_code == 200
     assert captured_messages[1] == [full_history[-1]]
 
+    resp_even = client.post('/api/chat', json={'messages': full_history, 'memory_limit': 4})
+    assert resp_even.status_code == 200
+    assert captured_messages[2] == full_history[-3:]
+
 
 @pytest.mark.parametrize('invalid_limit', [0, -5, 101, True, '3', 2.5])
 def test_validation_rejects_invalid_memory_limit(
