@@ -1,23 +1,17 @@
+import asyncio
 import json
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from helpers import chad_service, use_service
 
-from config import Settings
-from controllers.chat import get_chat_service
-from integrations.chad import ChadClient
-from main import app
-from services.chat import ChatService
+from services.memory import TAIL_LIMIT, Turn, estimate_tokens
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    monkeypatch.setenv('DATABASE_URL', '')
-    app.dependency_overrides.clear()
-    with TestClient(app) as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
+def client(guest_client: TestClient) -> TestClient:
+    return guest_client
 
 
 def test_demo_two_consecutive_turns_preserve_context(
@@ -118,25 +112,6 @@ def test_invalid_chat_mode_returns_configuration_error(
     assert 'CHAT_MODE' in body['detail']
 
 
-def _override_chad_service(transport: httpx.AsyncBaseTransport) -> None:
-    settings = Settings(
-        chat_mode='chad',
-        chad_api_key='sk-chad-secret-test',
-        chad_model='gpt-6.2-sol',
-        chad_api_base_url='https://ask.chadgpt.ru/api/v1',
-        chad_timeout_seconds=10.0,
-    )
-    chad_client = ChadClient(
-        api_key=settings.chad_api_key,
-        model=settings.chad_model,
-        base_url=settings.chad_api_base_url,
-        timeout_seconds=settings.chad_timeout_seconds,
-        transport=transport,
-    )
-    service = ChatService(settings=settings, chad_client=chad_client)
-    app.dependency_overrides[get_chat_service] = lambda: service
-
-
 def test_chad_mode_success_with_mock_transport(client: TestClient) -> None:
     captured: dict[str, object] = {}
 
@@ -156,7 +131,7 @@ def test_chad_mode_success_with_mock_transport(client: TestClient) -> None:
             },
         )
 
-    _override_chad_service(httpx.MockTransport(handler))
+    use_service(chad_service(handler))
 
     resp = client.post(
         '/api/chat',
@@ -239,7 +214,7 @@ def test_chad_http_errors_hide_raw_provider_payload(
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(upstream_status, json=upstream_body)
 
-    _override_chad_service(httpx.MockTransport(handler))
+    use_service(chad_service(handler))
 
     resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]})
     assert resp.status_code == expected_status
@@ -253,7 +228,7 @@ def test_chad_network_and_timeout_and_malformed_errors(client: TestClient) -> No
     def timeout_handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout('timed out', request=request)
 
-    _override_chad_service(httpx.MockTransport(timeout_handler))
+    use_service(chad_service(timeout_handler))
     resp_timeout = client.post(
         '/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]}
     )
@@ -263,7 +238,7 @@ def test_chad_network_and_timeout_and_malformed_errors(client: TestClient) -> No
     def connect_error_handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError('connection refused', request=request)
 
-    _override_chad_service(httpx.MockTransport(connect_error_handler))
+    use_service(chad_service(connect_error_handler))
     resp_connect = client.post(
         '/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]}
     )
@@ -273,7 +248,7 @@ def test_chad_network_and_timeout_and_malformed_errors(client: TestClient) -> No
     def malformed_handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={'choices': []})
 
-    _override_chad_service(httpx.MockTransport(malformed_handler))
+    use_service(chad_service(malformed_handler))
     resp_malformed = client.post(
         '/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]}
     )
@@ -281,48 +256,96 @@ def test_chad_network_and_timeout_and_malformed_errors(client: TestClient) -> No
     assert resp_malformed.json()['code'] == 'chad_unavailable'
 
 
-def test_sliding_window_memory_limit_trims_messages_sent_to_model(client: TestClient) -> None:
-    captured_messages: list[list[dict[str, str]]] = []
+def test_long_guest_history_is_cut_by_tokens_between_pairs(client: TestClient) -> None:
+    captured: list[list[dict[str, str]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content.decode('utf-8'))
-        captured_messages.append(body['messages'])
+        captured.append(json.loads(request.content.decode('utf-8'))['messages'])
         return httpx.Response(
             200,
             json={'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'Ок'}}]},
         )
 
-    _override_chad_service(httpx.MockTransport(handler))
-
-    full_history = [
-        {'role': 'user', 'content': 'Меня зовут Илья'},
-        {'role': 'assistant', 'content': 'Привет, Илья!'},
-        {'role': 'user', 'content': 'Я пишу на Python'},
-        {'role': 'assistant', 'content': 'Отличный язык!'},
-        {'role': 'user', 'content': 'Что ты помнишь?'},
+    use_service(chad_service(handler))
+    history = [
+        {'role': role, 'content': 'т' * 2000} for _ in range(20) for role in ('user', 'assistant')
     ]
 
-    resp_window = client.post('/api/chat', json={'messages': full_history, 'memory_limit': 3})
-    assert resp_window.status_code == 200
-    assert captured_messages[0] == full_history[-3:]
+    resp = client.post(
+        '/api/chat', json={'messages': [*history, {'role': 'user', 'content': 'Вопрос'}]}
+    )
 
-    resp_single = client.post('/api/chat', json={'messages': full_history, 'memory_limit': 1})
-    assert resp_single.status_code == 200
-    assert captured_messages[1] == [full_history[-1]]
+    assert resp.status_code == 200
+    sent = captured[0]
+    assert sent[0]['role'] == 'user'
+    assert sent[-1]['content'] == 'Вопрос'
+    assert sum(estimate_tokens(item['content']) for item in sent[:-1]) <= TAIL_LIMIT
 
 
-@pytest.mark.parametrize('invalid_limit', [0, -5, 101, True, '3', 2.5])
-def test_validation_rejects_invalid_memory_limit(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, invalid_limit: object
+def test_too_long_guest_message_is_rejected(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv('CHAT_MODE', 'demo')
 
-    resp = client.post(
-        '/api/chat',
-        json={
-            'messages': [{'role': 'user', 'content': 'Привет'}],
-            'memory_limit': invalid_limit,
-        },
-    )
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'т' * 20_001}]})
+
     assert resp.status_code == 422
     assert resp.json()['code'] == 'validation_error'
+
+
+def test_context_overflow_is_not_reported_as_outage(client: TestClient) -> None:
+    error = {'type': 'invalid_request_error', 'code': 'context_length_exceeded'}
+    use_service(chad_service(lambda _: httpx.Response(400, json={'error': error})))
+
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]})
+
+    assert resp.status_code == 413
+    assert resp.json()['code'] == 'context_too_long'
+
+
+def test_timeout_limits_whole_call_and_not_only_silence(client: TestClient) -> None:
+    async def slow_handler(_: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(1)
+        return httpx.Response(200, json={'choices': [{'message': {'content': 'Поздно'}}]})
+
+    use_service(chad_service(slow_handler, chad_timeout_seconds=0.05))
+
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]})
+
+    assert resp.status_code == 504
+    assert resp.json()['code'] == 'chad_timeout'
+
+
+@pytest.mark.parametrize(('fast_model', 'expected'), [('fast', 'fast'), ('', 'strong')])
+async def test_summary_uses_fast_model_when_configured(fast_model: str, expected: str) -> None:
+    models = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        models.append(json.loads(request.content)['model'])
+        return httpx.Response(200, json={'choices': [{'message': {'content': ' Зовут Илья '}}]})
+
+    service = chad_service(handler, chad_model='strong', chad_fast_model=fast_model)
+
+    assert await service.summarize(None, [Turn(1, 'Я Илья', 'Привет')]) == 'Зовут Илья'
+    assert models == [expected]
+
+
+async def test_failed_summary_returns_none() -> None:
+    service = chad_service(lambda _: httpx.Response(500, json={}))
+    assert await service.summarize(None, [Turn(1, 'Я Илья', 'Привет')]) is None
+
+
+def test_rejected_request_does_not_suggest_plain_retry(client: TestClient) -> None:
+    # Real Chad answer to a request of about a million tokens, recorded on 2026-12-03.
+    error = {
+        'message': 'Upstream request failed with status 400.',
+        'type': 'invalid_request_error',
+        'param': None,
+        'code': None,
+    }
+    use_service(chad_service(lambda _: httpx.Response(400, json={'error': error})))
+
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]})
+
+    assert resp.status_code == 422
+    assert resp.json()['code'] == 'request_rejected'

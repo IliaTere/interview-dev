@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
+import { ChatApiError } from '@/api';
 import type { ChatMessage } from '@/api';
+import type { Rating, savedChats, SavedMessage } from '@/api/chats';
 import { ChatStore } from './ChatStore';
 
 describe('ChatStore', () => {
@@ -125,8 +127,8 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
   const detail = {
     chat,
     messages: [
-      { id: 'saved-user', role: 'user' as const, content: 'Привет' },
-      { id: 'saved-assistant', role: 'assistant' as const, content: 'Ответ' },
+      { id: 'saved-user', turn_id: 't', role: 'user' as const, content: 'Привет', rating: null },
+      { id: 'saved-assistant', turn_id: 't', role: 'assistant' as const, content: 'Ответ', rating: null },
     ],
   };
   const storage = {
@@ -143,8 +145,9 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
     send: async (_chatId: string, id: string) => {
       sends.push(id);
       if (sends.length === 1) throw new Error('Ответ на отправку потерян');
-      return detail;
+      return { ...detail, position: 1 };
     },
+    rate: async () => {},
   };
   const store = new ChatStore(undefined, storage);
   store.setInput('Привет');
@@ -169,93 +172,167 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
   expect(reopened.messages).toEqual(detail.messages);
 });
 
-describe('ChatStore sliding window memory', () => {
-  test('slices outgoing history to the last N messages while keeping full UI transcript', async () => {
-    const calls: Array<{ history: ChatMessage[]; memoryLimit?: number }> = [];
-    const store = new ChatStore(async (history, memoryLimit) => {
-      calls.push({ history: history.map((item) => ({ ...item })), memoryLimit });
-      return { role: 'assistant', content: `Ответ ${calls.length}` };
-    });
+const chat = { id: 'chat-1', title: 'Чат', updated_at: '2026-11-26T12:00:00Z' };
 
-    store.setMemoryLimit(3);
+function savedTurn(position: number): SavedMessage[] {
+  const turn_id = `turn-${position}`;
+  return [
+    { id: `${turn_id}-user`, turn_id, role: 'user', content: `Вопрос ${position}`, rating: null },
+    { id: `${turn_id}-assistant`, turn_id, role: 'assistant', content: `Ответ ${position}`, rating: null },
+  ];
+}
 
-    store.setInput('Первый');
+function fakeStorage(overrides: Partial<typeof savedChats>): typeof savedChats {
+  return {
+    list: async () => [chat],
+    get: async () => ({ chat, messages: [] }),
+    rename: async () => chat,
+    delete: async () => {},
+    create: async () => chat,
+    send: async () => ({ chat, position: 1, messages: savedTurn(1) }),
+    rate: async () => {},
+    ...overrides,
+  };
+}
+
+describe('ChatStore with a chat open in several tabs', () => {
+  async function send(store: ChatStore, content: string): Promise<void> {
+    store.setInput(content);
     await store.sendMessage();
-    store.setInput('Второй');
-    await store.sendMessage();
-    store.setInput('Третий');
-    await store.sendMessage();
+  }
 
-    expect(calls[0]).toEqual({
-      history: [{ role: 'user', content: 'Первый' }],
-      memoryLimit: 3,
-    });
-    expect(calls[1]).toEqual({
-      history: [
-        { role: 'user', content: 'Первый' },
-        { role: 'assistant', content: 'Ответ 1' },
-        { role: 'user', content: 'Второй' },
-      ],
-      memoryLimit: 3,
-    });
-    expect(calls[2]).toEqual({
-      history: [
-        { role: 'user', content: 'Второй' },
-        { role: 'assistant', content: 'Ответ 2' },
-        { role: 'user', content: 'Третий' },
-      ],
-      memoryLimit: 3,
-    });
-    expect(store.visibleMessages).toHaveLength(6);
-    expect(store.memoryWindowStartIndex).toBe(4);
-    expect(store.retainedHistoryCount).toBe(2);
+  test('appends the new turn when position is next', async () => {
+    let reloads = 0;
+    let position = 0;
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => { reloads += 1; return { chat, messages: [] }; },
+      send: async () => { position += 1; return { chat, position, messages: savedTurn(position) }; },
+    }));
 
-    store.setMemoryLimit(1);
-    expect(store.memoryWindowStartIndex).toBe(6);
-    expect(store.retainedHistoryCount).toBe(0);
+    await send(store, 'Вопрос 1');
+    await send(store, 'Вопрос 2');
 
-    store.setInput('Четвёртый');
-    await store.sendMessage();
-
-    expect(calls[3]).toEqual({
-      history: [{ role: 'user', content: 'Четвёртый' }],
-      memoryLimit: 1,
-    });
-    expect(store.visibleMessages).toHaveLength(8);
+    expect(store.messages).toEqual([...savedTurn(1), ...savedTurn(2)]);
+    expect(reloads).toBe(0);
   });
 
-  test('clamps memoryLimit and forwards it to saved chat storage', async () => {
-    const sentLimits: Array<number | undefined> = [];
-    const chat = { id: 'chat-1', title: 'Чат', updated_at: '2026-11-26T12:00:00Z' };
-    const storage = {
-      list: async () => [chat],
-      get: async () => ({ chat, messages: [] }),
-      rename: async () => chat,
-      delete: async () => {},
-      create: async () => chat,
-      send: async (_chatId: string, _id: string, content: string, memoryLimit?: number) => {
-        sentLimits.push(memoryLimit);
-        return {
-          chat,
-          messages: [
-            { id: 'u1', role: 'user' as const, content },
-            { id: 'a1', role: 'assistant' as const, content: 'Ок' },
-          ],
-        };
+  test('reloads chat when another tab added turns', async () => {
+    const full = [...savedTurn(1), ...savedTurn(2), ...savedTurn(3)];
+    let reloads = 0;
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => { reloads += 1; return { chat, messages: full }; },
+      send: async () => ({ chat, position: 3, messages: savedTurn(3) }),
+    }));
+
+    await send(store, 'Вопрос 3');
+
+    expect(reloads).toBe(1);
+    expect(store.messages).toEqual(full);
+    expect(store.input).toBe('');
+  });
+
+  test('keeps input and refreshes history when chat is busy', async () => {
+    const ids: string[] = [];
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => ({ chat, messages: savedTurn(1) }),
+      send: async (_chatId, id) => {
+        ids.push(id);
+        if (ids.length === 1) throw new ChatApiError('Чат занят', 409, 'chat_busy');
+        return { chat, position: 2, messages: savedTurn(2) };
       },
-    };
+    }));
 
-    const store = new ChatStore(undefined, storage);
-    store.setMemoryLimit(0);
-    expect(store.memoryLimit).toBe(1);
-    store.setMemoryLimit(999);
-    expect(store.memoryLimit).toBe(20);
-    store.setMemoryLimit(4);
-    expect(store.memoryLimit).toBe(4);
+    await send(store, 'Вопрос 2');
 
-    store.setInput('Проверка');
+    expect(store.input).toBe('Вопрос 2');
+    expect(store.error).toBe('Чат занят');
+    expect(store.messages).toEqual(savedTurn(1));
+
     await store.sendMessage();
 
-    expect(sentLimits).toEqual([4]);
+    expect(ids[1]).toBe(ids[0]);
+    expect(store.messages).toEqual([...savedTurn(1), ...savedTurn(2)]);
+  });
+
+  test('keeps the conflict error when refreshing history also fails', async () => {
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => { throw new Error('Нет сети'); },
+      send: async () => { throw new ChatApiError('Чат изменился', 409, 'chat_changed'); },
+    }));
+
+    await send(store, 'Вопрос');
+
+    expect(store.error).toBe('Чат изменился');
+    expect(store.input).toBe('Вопрос');
+  });
+
+  test('does not offer resend when reload fails after a saved turn', async () => {
+    const store = new ChatStore(undefined, fakeStorage({
+      get: async () => { throw new Error('Нет сети'); },
+      send: async () => ({ chat, position: 3, messages: savedTurn(3) }),
+    }));
+
+    await send(store, 'Вопрос 3');
+
+    expect(store.input).toBe('');
+    expect(store.error).toBeNull();
+    expect(store.navigationError).toBe('Нет сети');
+  });
+});
+
+describe('ChatStore ratings', () => {
+  const answerId = 'turn-1-assistant';
+
+  async function openChat(rate: typeof savedChats.rate): Promise<ChatStore> {
+    const store = new ChatStore(
+      undefined,
+      fakeStorage({ get: async () => ({ chat, messages: savedTurn(1) }), rate }),
+    );
+    await store.loadChats();
+    return store;
+  }
+
+  function shownRating(store: ChatStore): Rating | undefined {
+    return store.messages.find((message) => message.id === answerId)?.rating;
+  }
+
+  test('shows rating at once and removes it on second click', async () => {
+    const sent: Array<[string, string, Rating]> = [];
+    const store = await openChat(async (...args) => { sent.push(args); });
+
+    const first = store.rateMessage(answerId, 1);
+    expect(shownRating(store)).toBe(1);
+    await first;
+    await store.rateMessage(answerId, 1);
+
+    expect(shownRating(store)).toBeNull();
+    expect(sent).toEqual([['chat-1', 'turn-1', 1], ['chat-1', 'turn-1', null]]);
+  });
+
+  test('restores previous rating and explains when saving fails', async () => {
+    const store = await openChat(async () => { throw new Error('Нет сети'); });
+
+    await store.rateMessage(answerId, -1);
+
+    expect(shownRating(store)).toBeNull();
+    expect(store.ratingError).toBe('Нет сети');
+    expect(store.error).toBeNull();
+  });
+
+  test('ignores clicks while the same rating is being saved', async () => {
+    let finish: () => void = () => {};
+    let calls = 0;
+    const store = await openChat(() => {
+      calls += 1;
+      return new Promise<void>((resolve) => { finish = resolve; });
+    });
+
+    const first = store.rateMessage(answerId, 1);
+    await store.rateMessage(answerId, -1);
+    finish();
+    await first;
+
+    expect(calls).toBe(1);
+    expect(shownRating(store)).toBe(1);
   });
 });

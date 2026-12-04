@@ -26,10 +26,6 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
   useEffect(() => {
-    store.hydrateMemoryLimit();
-  }, [store]);
-
-  useEffect(() => {
     if (account) void store.loadChats();
   }, [account, store]);
 
@@ -62,6 +58,7 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
         <MessageList store={store} />
 
         {logoutError && <p className={styles.errorBanner} role="alert">{logoutError}</p>}
+        {store.ratingError && <p className={styles.errorBanner} role="alert">{store.ratingError}</p>}
         {store.error && (
           <div className={styles.errorBanner} role="alert">
             <p className={styles.errorText}>{store.error}</p>
