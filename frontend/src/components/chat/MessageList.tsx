@@ -43,6 +43,9 @@ export const MessageList = observer(({ store }: MessageListProps) => {
           {messages.map((message, index) => {
             const isUser = message.role === 'user';
             const isOutOfMemory = index < windowStart;
+            const totalLatency = message.meta
+              ? message.meta.latency_ms + (message.meta.memory.summary_latency_ms ?? 0)
+              : 0;
             const showDividerBefore = windowStart > 0 && index === windowStart;
             return (
               <Fragment key={message.id}>
@@ -59,8 +62,12 @@ export const MessageList = observer(({ store }: MessageListProps) => {
                   <div className={styles.messageHeading}>
                     <span className={styles.roleLabel}>{isUser ? 'Вы' : 'Ассистент'}</span>
                     {!isUser && message.meta && (
-                      <span className={styles.messageMeta}>
-                        {message.meta.model} · {formatLatency(message.meta.latency_ms)}
+                      <span
+                        className={styles.messageMeta}
+                        title={message.meta.memory.summary_updated ? 'Включает время обновления сводки' : undefined}
+                      >
+                        {message.meta.model} · {formatLatency(totalLatency)}
+                        {message.meta.memory.summary_updated ? ' · со сводкой' : ''}
                       </span>
                     )}
                   </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { observer } from 'mobx-react-lite';
 
 import { sendChatTurn } from '@/api';
@@ -25,6 +25,13 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const closeSidebar = useCallback(() => {
+    setSidebarOpen(false);
+    if (window.matchMedia('(max-width: 620px)').matches) {
+      menuButtonRef.current?.focus();
+    }
+  }, []);
 
   useEffect(() => {
     store.hydrateMemoryLimit();
@@ -38,8 +45,31 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
     if (!sidebarOpen) return;
     const previousOverflow = document.body.style.overflow;
     const media = window.matchMedia('(max-width: 620px)');
+    const sidebar = document.getElementById('chat-sidebar');
+    const focusableElements = () => Array.from(
+      sidebar?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]',
+      ) ?? [],
+    ).filter((element) => element.getClientRects().length > 0);
+    const focusTimer = window.setTimeout(() => focusableElements()[0]?.focus(), 200);
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setSidebarOpen(false);
+      if (event.key === 'Escape') {
+        closeSidebar();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const elements = focusableElements();
+      if (elements.length === 0) return;
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || !sidebar?.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !sidebar?.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     const handleMediaChange = () => {
       if (!media.matches) setSidebarOpen(false);
@@ -48,11 +78,12 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
     window.addEventListener('keydown', handleKeyDown);
     media.addEventListener('change', handleMediaChange);
     return () => {
+      window.clearTimeout(focusTimer);
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', handleKeyDown);
       media.removeEventListener('change', handleMediaChange);
     };
-  }, [sidebarOpen]);
+  }, [sidebarOpen, closeSidebar]);
 
   async function signOut() {
     if (signingOut || store.busy) return;
@@ -80,14 +111,14 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
             signingOut={signingOut}
             open={sidebarOpen}
             onSignOut={() => void signOut()}
-            onClose={() => setSidebarOpen(false)}
+            onClose={closeSidebar}
           />
           {sidebarOpen && (
             <button
               type="button"
               className={styles.sidebarBackdrop}
               aria-label="Закрыть меню"
-              onClick={() => setSidebarOpen(false)}
+              onClick={closeSidebar}
             />
           )}
         </>
@@ -96,6 +127,7 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
         <header className={styles.header}>
           {account && (
             <button
+              ref={menuButtonRef}
               type="button"
               className={styles.menuButton}
               aria-label="Открыть список чатов"
