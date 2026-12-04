@@ -3,18 +3,18 @@ import json
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
-from uuid import uuid4
+from threading import Barrier, Event
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from config import Settings
 from controllers.chat import get_chat_service
 from db import create_engine
 from main import app
-from models import User
+from models import Chat, User
 from services.chat import ChatService, ChatServiceError, GenerationResult
 
 
@@ -348,3 +348,148 @@ def test_saved_chat_ignores_client_side_memory_forgery(client):
 
     assert len(contexts) == 2
     assert 'POISONED_MEMORY' not in json.dumps(contexts, ensure_ascii=False)
+
+
+def _read_chat_state(chat_id: str):
+    async def read():
+        engine = create_engine()
+        try:
+            async with engine.connect() as connection:
+                result = await connection.execute(
+                    select(Chat.revision, Chat.summary_revision, Chat.memory_summary).where(
+                        Chat.id == UUID(chat_id)
+                    )
+                )
+                return result.one()
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(read())
+
+
+def test_summary_failure_rolls_back_and_same_turn_retry_recovers(client):
+    api, suffix = client
+    assert make_account(api, f'first-{suffix}').status_code == 201
+    chat_id = api.post('/api/chats', json={}).json()['id']
+    url = f'/api/chats/{chat_id}/messages'
+    settings = Settings(
+        chat_mode='demo', chad_api_key='', chad_model='', chad_api_base_url='',
+        chad_timeout_seconds=1, context_recent_turns=1, summary_batch=1,
+    )
+
+    class FlakySummaryService(ChatService):
+        def __init__(self):
+            super().__init__(settings)
+            self.summary_attempts = 0
+            self.generation_calls = 0
+
+        async def generate_reply(self, history, *, model_mode='auto'):
+            self.generation_calls += 1
+            return await super().generate_reply(history, model_mode=model_mode)
+
+        async def summarize(self, previous_summary, messages):
+            self.summary_attempts += 1
+            if self.summary_attempts == 1:
+                raise ChatServiceError(504, 'chad_timeout', 'Summary timeout')
+            return await super().summarize(previous_summary, messages)
+
+    service = FlakySummaryService()
+    app.dependency_overrides[get_chat_service] = lambda: service
+    for content in ('Первый факт', 'Второй факт'):
+        assert api.post(url, json={'id': str(uuid4()), 'content': content}).status_code == 200
+    third = {'id': str(uuid4()), 'content': 'Третий факт'}
+
+    failed = api.post(url, json=third)
+    assert failed.status_code == 504
+    assert len(api.get(f'/api/chats/{chat_id}').json()['messages']) == 4
+    state = _read_chat_state(chat_id)
+    assert state.revision == 2
+    assert state.summary_revision == 0
+    assert state.memory_summary == ''
+    assert service.generation_calls == 2
+
+    retry = api.post(url, json=third)
+    assert retry.status_code == 200
+    assert len(retry.json()['messages']) == 6
+    assert retry.json()['chat']['revision'] == 3
+    assert retry.json()['messages'][-1]['meta']['memory']['summary_revision'] == 1
+    assert service.generation_calls == 3
+    assert service.summary_attempts == 2
+
+
+def test_concurrent_compaction_keeps_summary_revision_consistent(client):
+    api, suffix = client
+    assert make_account(api, f'first-{suffix}').status_code == 201
+    chat_id = api.post('/api/chats', json={}).json()['id']
+    url = f'/api/chats/{chat_id}/messages'
+    for content in ('Факт один', 'Факт два'):
+        assert api.post(url, json={'id': str(uuid4()), 'content': content}).status_code == 200
+
+    settings = Settings(
+        chat_mode='demo', chad_api_key='', chad_model='', chad_api_base_url='',
+        chad_timeout_seconds=1, context_recent_turns=1, summary_batch=1,
+    )
+    barrier = Barrier(2)
+
+    class ConcurrentSummaryService(ChatService):
+        def __init__(self):
+            super().__init__(settings)
+            self.calls = 0
+            self.summaries = []
+
+        async def generate_reply(self, history, *, model_mode='auto'):
+            self.calls += 1
+            if self.calls <= 2:
+                await asyncio.to_thread(barrier.wait, 5)
+            return await super().generate_reply(history, model_mode=model_mode)
+
+        async def summarize(self, previous_summary, messages):
+            self.summaries.append(previous_summary)
+            return await super().summarize(previous_summary, messages)
+
+    service = ConcurrentSummaryService()
+    app.dependency_overrides[get_chat_service] = lambda: service
+    turns = [
+        {'id': str(uuid4()), 'content': content} for content in ('Факт три', 'Факт четыре')
+    ]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(lambda turn: api.post(url, json=turn), turns))
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert service.calls == 3
+    state = _read_chat_state(chat_id)
+    assert state.revision == 4
+    assert state.summary_revision == 2
+    assert 'Факт один' in state.memory_summary
+    assert 'Факт два' in state.memory_summary
+    assert len(api.get(f'/api/chats/{chat_id}').json()['messages']) == 8
+
+
+def test_delete_during_generation_does_not_damage_other_chats(client):
+    api, suffix = client
+    assert make_account(api, f'first-{suffix}').status_code == 201
+    chat_id = api.post('/api/chats', json={}).json()['id']
+    survivor_id = api.post('/api/chats', json={}).json()['id']
+    started = Event()
+    release = Event()
+
+    class WaitingService(ChatService):
+        async def generate_reply(self, history, *, model_mode='auto'):
+            started.set()
+            await asyncio.to_thread(release.wait, 5)
+            return await super().generate_reply(history, model_mode=model_mode)
+
+    app.dependency_overrides[get_chat_service] = lambda: WaitingService()
+    turn = {'id': str(uuid4()), 'content': 'Запрос к удаляемому чату'}
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(api.post, f'/api/chats/{chat_id}/messages', json=turn)
+        assert started.wait(5)
+        try:
+            assert api.delete(f'/api/chats/{chat_id}').status_code == 204
+        finally:
+            release.set()
+        response = future.result(10)
+
+    assert response.status_code == 404
+    assert api.get(f'/api/chats/{chat_id}').status_code == 404
+    assert api.get(f'/api/chats/{survivor_id}').status_code == 200

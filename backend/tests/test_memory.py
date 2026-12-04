@@ -172,3 +172,40 @@ def test_manual_window_drops_orphaned_assistant_from_even_limit() -> None:
 
     assert selected == history[-3:]
     assert [message['role'] for message in selected] == ['user', 'assistant', 'user']
+
+
+async def test_oversized_current_message_is_never_truncated() -> None:
+    summarizer = FakeSummarizer()
+    history = dialogue(3)
+    current = {'role': 'user', 'content': 'Текущий запрос: ' + 'я' * 5000}
+    history = [*history[:-1], current]
+
+    prepared = await prepare_context(
+        history,
+        memory_limit=None,
+        state=MemoryState(),
+        summarizer=summarizer,
+        token_budget=300,
+        recent_turns=5,
+        summary_batch=5,
+    )
+
+    assert prepared.messages[-1] is not current
+    assert prepared.messages[-1] == current
+    assert len(prepared.messages[-1]['content']) == len(current['content'])
+    assert prepared.state.revision == 3
+    assert len(summarizer.calls) == 1
+
+    summarizer_without_history = FakeSummarizer()
+    single = await prepare_context(
+        [current],
+        memory_limit=None,
+        state=MemoryState(),
+        summarizer=summarizer_without_history,
+        token_budget=300,
+        recent_turns=5,
+        summary_batch=5,
+    )
+    assert single.messages == [current]
+    assert single.metadata.estimated_tokens > 300
+    assert summarizer_without_history.calls == []
