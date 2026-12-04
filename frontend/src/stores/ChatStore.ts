@@ -1,19 +1,34 @@
 import { makeAutoObservable, runInAction } from 'mobx';
 
-import { ChatApiError, sendChatMessage } from '@/api';
-import type { ChatMessage } from '@/api';
+import { ChatApiError, sendChatTurn } from '@/api';
+import type {
+  ChatMessage,
+  ChatResponsePayload,
+  GenerationMetadata,
+  MemoryMetadata,
+  MemoryMode,
+  MemoryState,
+  ModelMode,
+} from '@/api';
 import type { ChatDetail, ChatSummary, savedChats } from '@/api/chats';
 
 export interface UiChatMessage extends ChatMessage {
   id: string;
+  meta?: GenerationMetadata;
 }
 
-export type SendChatFn = (messages: ChatMessage[], memoryLimit?: number) => Promise<ChatMessage>;
+export type SendChatFn = (
+  messages: ChatMessage[],
+  memoryLimit?: number,
+  memory?: MemoryState,
+  modelMode?: ModelMode,
+) => Promise<ChatMessage | ChatResponsePayload>;
 
 export const MIN_MEMORY_LIMIT = 1;
 export const MAX_MEMORY_LIMIT = 20;
 export const DEFAULT_MEMORY_LIMIT = 10;
 const MEMORY_LIMIT_STORAGE_KEY = 'interview-chat:memory-limit';
+const MEMORY_MODE_STORAGE_KEY = 'interview-chat:memory-mode';
 
 function clampMemoryLimit(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_MEMORY_LIMIT;
@@ -25,6 +40,9 @@ export class ChatStore {
   pendingMessage: UiChatMessage | null = null;
   input = '';
   memoryLimit = DEFAULT_MEMORY_LIMIT;
+  memoryMode: MemoryMode = 'auto';
+  modelMode: ModelMode = 'auto';
+  memoryState: MemoryState = { summary: '', revision: 0 };
   isLoading = false;
   isNavigating = false;
   error: string | null = null;
@@ -37,7 +55,7 @@ export class ChatStore {
   private failedTurn: { id: string; content: string } | null = null;
 
   constructor(
-    private readonly sendChat: SendChatFn = sendChatMessage,
+    private readonly sendChat: SendChatFn = sendChatTurn,
     private readonly storage?: typeof savedChats,
     private readonly onUnauthorized?: () => void,
   ) {
@@ -61,6 +79,7 @@ export class ChatStore {
   }
 
   get memoryWindowStartIndex(): number {
+    if (this.memoryMode === 'auto') return 0;
     const visible = this.visibleMessages;
     if (visible.length === 0) return 0;
     const retained = this.pendingMessage ? this.memoryLimit : Math.max(0, this.memoryLimit - 1);
@@ -69,6 +88,14 @@ export class ChatStore {
 
   get retainedHistoryCount(): number {
     return Math.min(this.messages.length, Math.max(0, this.memoryLimit - 1));
+  }
+
+  get lastMemoryMetadata(): MemoryMetadata | null {
+    for (let index = this.messages.length - 1; index >= 0; index -= 1) {
+      const memory = this.messages[index].meta?.memory;
+      if (memory) return memory;
+    }
+    return null;
   }
 
   setInput(value: string): void {
@@ -87,15 +114,33 @@ export class ChatStore {
     }
   }
 
+  setMemoryMode(mode: MemoryMode): void {
+    this.memoryMode = mode;
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(MEMORY_MODE_STORAGE_KEY, mode);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }
+
+  setModelMode(mode: ModelMode): void {
+    this.modelMode = mode;
+  }
+
   hydrateMemoryLimit(): void {
     if (typeof window === 'undefined') return;
     try {
       const stored = window.localStorage.getItem(MEMORY_LIMIT_STORAGE_KEY);
-      if (stored === null) return;
-      const parsed = Number.parseInt(stored, 10);
-      if (Number.isFinite(parsed)) {
-        this.memoryLimit = clampMemoryLimit(parsed);
+      if (stored !== null) {
+        const parsed = Number.parseInt(stored, 10);
+        if (Number.isFinite(parsed)) {
+          this.memoryLimit = clampMemoryLimit(parsed);
+        }
       }
+      const mode = window.localStorage.getItem(MEMORY_MODE_STORAGE_KEY);
+      if (mode === 'auto' || mode === 'manual') this.memoryMode = mode;
     } catch {
       // Ignore storage errors.
     }
@@ -183,17 +228,45 @@ export class ChatStore {
     try {
       if (this.storage) {
         const chatId = await this.ensureChat(this.storage);
-        const detail = await this.storage.send(chatId, turnId, content, this.memoryLimit);
+        const memoryLimit = this.memoryMode === 'manual' ? this.memoryLimit : undefined;
+        const detail = await this.storage.send(
+          chatId,
+          turnId,
+          content,
+          memoryLimit,
+          this.modelMode,
+        );
         runInAction(() => {
           this.messages = detail.messages;
           this.updateChat(detail.chat);
         });
       } else {
-        const history = [...this.messages, userMessage]
-          .slice(-this.memoryLimit)
-          .map(({ role, content }) => ({ role, content }));
-        const reply = await this.sendChat(history, this.memoryLimit);
-        runInAction(() => this.messages.push(userMessage, { ...reply, id: this.nextId() }));
+        const fullHistory = [...this.messages, userMessage];
+        const history = (
+          this.memoryMode === 'manual' ? fullHistory.slice(-this.memoryLimit) : fullHistory
+        ).map(({ role, content }) => ({ role, content }));
+        const memoryLimit = this.memoryMode === 'manual' ? this.memoryLimit : undefined;
+        const result = await this.sendChat(
+          history,
+          memoryLimit,
+          this.memoryMode === 'auto' ? this.memoryState : undefined,
+          this.modelMode,
+        );
+        const responseMessage = 'message' in result ? result.message : result;
+        const metadata = 'message' in result ? result.meta : undefined;
+        runInAction(() => {
+          if (metadata?.memory?.summary !== undefined) {
+            this.memoryState = {
+              summary: metadata.memory.summary,
+              revision: metadata.memory.summary_revision,
+            };
+          }
+          this.messages.push(userMessage, {
+            ...responseMessage,
+            id: this.nextId(),
+            meta: metadata,
+          });
+        });
       }
       runInAction(() => { this.failedTurn = null; });
     } catch (err) {

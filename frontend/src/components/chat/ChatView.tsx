@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { observer } from 'mobx-react-lite';
 
-import { sendChatMessage } from '@/api';
+import { sendChatTurn } from '@/api';
 import { logout, type Account } from '@/api/accounts';
 import { savedChats } from '@/api/chats';
 import { ChatStore } from '@/stores';
@@ -20,7 +20,7 @@ interface ChatViewProps {
 
 export const ChatView = observer(({ store: providedStore, account, onSignedOut }: ChatViewProps) => {
   const [store] = useState(
-    () => providedStore ?? new ChatStore(sendChatMessage, account ? savedChats : undefined, onSignedOut),
+    () => providedStore ?? new ChatStore(sendChatTurn, account ? savedChats : undefined, onSignedOut),
   );
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);

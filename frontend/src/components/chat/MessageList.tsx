@@ -11,6 +11,11 @@ interface MessageListProps {
   store: ChatStore;
 }
 
+function formatLatency(milliseconds: number): string {
+  if (milliseconds < 1000) return `${milliseconds} мс`;
+  return `${(milliseconds / 1000).toFixed(1)} с`;
+}
+
 export const MessageList = observer(({ store }: MessageListProps) => {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const messages = store.visibleMessages;
@@ -49,7 +54,14 @@ export const MessageList = observer(({ store }: MessageListProps) => {
                     isOutOfMemory ? styles.messageOutOfMemory : ''
                   }`}
                 >
-                  <span className={styles.roleLabel}>{isUser ? 'Вы' : 'Ассистент'}</span>
+                  <div className={styles.messageHeading}>
+                    <span className={styles.roleLabel}>{isUser ? 'Вы' : 'Ассистент'}</span>
+                    {!isUser && message.meta && (
+                      <span className={styles.messageMeta}>
+                        {message.meta.model} · {formatLatency(message.meta.latency_ms)}
+                      </span>
+                    )}
+                  </div>
                   <div
                     className={`${styles.bubble} ${isUser ? styles.userBubble : styles.assistantBubble}`}
                   >

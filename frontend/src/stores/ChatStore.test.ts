@@ -121,7 +121,7 @@ describe('ChatStore', () => {
 test('retries a saved turn with the same IDs and restores history on a fresh store', async () => {
   const creates: string[] = [];
   const sends: string[] = [];
-  const chat = { id: '', title: 'Привет', updated_at: '2026-11-26T12:00:00Z' };
+  const chat = { id: '', title: 'Привет', revision: 0, updated_at: '2026-11-26T12:00:00Z' };
   const detail = {
     chat,
     messages: [
@@ -177,6 +177,7 @@ describe('ChatStore sliding window memory', () => {
       return { role: 'assistant', content: `Ответ ${calls.length}` };
     });
 
+    store.setMemoryMode('manual');
     store.setMemoryLimit(3);
 
     store.setInput('Первый');
@@ -226,7 +227,7 @@ describe('ChatStore sliding window memory', () => {
 
   test('clamps memoryLimit and forwards it to saved chat storage', async () => {
     const sentLimits: Array<number | undefined> = [];
-    const chat = { id: 'chat-1', title: 'Чат', updated_at: '2026-11-26T12:00:00Z' };
+    const chat = { id: 'chat-1', title: 'Чат', revision: 0, updated_at: '2026-11-26T12:00:00Z' };
     const storage = {
       list: async () => [chat],
       get: async () => ({ chat, messages: [] }),
@@ -246,6 +247,7 @@ describe('ChatStore sliding window memory', () => {
     };
 
     const store = new ChatStore(undefined, storage);
+    store.setMemoryMode('manual');
     store.setMemoryLimit(0);
     expect(store.memoryLimit).toBe(1);
     store.setMemoryLimit(999);
@@ -258,4 +260,48 @@ describe('ChatStore sliding window memory', () => {
 
     expect(sentLimits).toEqual([4]);
   });
+});
+
+
+test('forwards versioned memory state and selected model mode in auto mode', async () => {
+  const calls: Array<{
+    history: ChatMessage[];
+    memoryLimit?: number;
+    memory?: { summary: string; revision: number };
+    modelMode?: 'auto' | 'default';
+  }> = [];
+  const store = new ChatStore(async (history, memoryLimit, memory, modelMode) => {
+    calls.push({ history, memoryLimit, memory, modelMode });
+    const revision = calls.length;
+    return {
+      message: { role: 'assistant', content: `Ответ ${revision}` },
+      meta: {
+        model: 'fast-model',
+        model_mode: modelMode ?? 'auto',
+        route_reason: 'simple_request',
+        latency_ms: 12,
+        memory: {
+          mode: 'auto',
+          estimated_tokens: 42,
+          retained_messages: 3,
+          summarized_turns: revision,
+          summary_revision: revision,
+          summary: `Сводка ${revision}`,
+        },
+      },
+    };
+  });
+
+  store.setInput('Первый');
+  await store.sendMessage();
+  store.setInput('Второй');
+  await store.sendMessage();
+
+  expect(calls[0].memory).toEqual({ summary: '', revision: 0 });
+  expect(calls[1].memory).toEqual({ summary: 'Сводка 1', revision: 1 });
+  expect(calls[1].memoryLimit === undefined).toBe(true);
+  expect(calls[1].history).toHaveLength(3);
+  expect(store.memoryState).toEqual({ summary: 'Сводка 2', revision: 2 });
+  expect(store.messages.at(-1)?.meta?.model).toBe('fast-model');
+  expect(store.lastMemoryMetadata?.estimated_tokens).toBe(42);
 });

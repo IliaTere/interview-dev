@@ -22,40 +22,64 @@ export function formatMessageCount(count: number): string {
 
 export const MemoryWindowControl = observer(({ store, disabled }: MemoryWindowControlProps) => {
   const sliderId = useId();
+  const modeId = useId();
+  const memory = store.lastMemoryMetadata;
   const fullHint =
-    store.memoryLimit === 1
-      ? 'Только текущее сообщение (без истории)'
-      : store.messages.length === 0
-        ? `В контекст попадёт до ${formatMessageCount(store.memoryLimit)}`
-        : `В контексте: ${store.retainedHistoryCount} из ${store.messages.length} пред. + новое`;
+    store.memoryMode === 'auto'
+      ? 'Сервер сохраняет последние ходы и краткую сводку важных фактов из ранней истории'
+      : store.memoryLimit === 1
+        ? 'Только текущее сообщение (без истории)'
+        : store.messages.length === 0
+          ? `В контекст попадёт до ${formatMessageCount(store.memoryLimit)}`
+          : `В контексте: ${store.retainedHistoryCount} из ${store.messages.length} пред. + новое`;
 
   const shortHint =
-    store.memoryLimit === 1
-      ? 'без истории'
-      : store.messages.length > 0
-        ? `${store.retainedHistoryCount} из ${store.messages.length} пред.`
-        : null;
+    store.memoryMode === 'auto'
+      ? memory
+        ? `~${memory.estimated_tokens} токенов · сводка: ${memory.summarized_turns}`
+        : 'токен-бюджет + сводка'
+      : store.memoryLimit === 1
+        ? 'без истории'
+        : store.messages.length > 0
+          ? `${store.retainedHistoryCount} из ${store.messages.length} пред.`
+          : null;
 
   return (
     <div className={styles.memoryControl} title={fullHint}>
-      <label htmlFor={sliderId} className={styles.memoryLabel}>
+      <label htmlFor={modeId} className={styles.memoryLabel}>
         Память
       </label>
-      <input
-        id={sliderId}
-        type="range"
-        className={styles.memorySlider}
-        min={MIN_MEMORY_LIMIT}
-        max={MAX_MEMORY_LIMIT}
-        step={1}
-        value={store.memoryLimit}
+      <select
+        id={modeId}
+        className={styles.modeSelect}
+        aria-label="Режим памяти"
+        value={store.memoryMode}
         disabled={disabled || store.busy}
-        aria-valuetext={formatMessageCount(store.memoryLimit)}
-        onChange={(event) => store.setMemoryLimit(Number(event.target.value))}
-      />
-      <output htmlFor={sliderId} className={styles.memoryValue}>
-        {formatMessageCount(store.memoryLimit)}
-      </output>
+        onChange={(event) => store.setMemoryMode(event.target.value as 'auto' | 'manual')}
+      >
+        <option value="auto">Умная</option>
+        <option value="manual">Вручную</option>
+      </select>
+      {store.memoryMode === 'manual' && (
+        <>
+          <input
+            id={sliderId}
+            type="range"
+            className={styles.memorySlider}
+            min={MIN_MEMORY_LIMIT}
+            max={MAX_MEMORY_LIMIT}
+            step={1}
+            value={store.memoryLimit}
+            disabled={disabled || store.busy}
+            aria-valuetext={formatMessageCount(store.memoryLimit)}
+            aria-label="Лимит сообщений"
+            onChange={(event) => store.setMemoryLimit(Number(event.target.value))}
+          />
+          <output htmlFor={sliderId} className={styles.memoryValue}>
+            {formatMessageCount(store.memoryLimit)}
+          </output>
+        </>
+      )}
       {shortHint && <span className={styles.memoryHint}>· {shortHint}</span>}
     </div>
   );
