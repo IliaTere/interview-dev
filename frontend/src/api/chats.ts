@@ -8,13 +8,23 @@ export interface ChatSummary {
   updated_at: string;
 }
 
+export type Rating = 1 | -1 | null;
+
 export interface SavedMessage extends ChatMessage {
   id: string;
+  turn_id?: string;
+  rating?: Rating;
   meta?: GenerationMetadata;
 }
 
 export interface ChatDetail {
   chat: ChatSummary;
+  messages: SavedMessage[];
+}
+
+export interface SentTurn {
+  chat: ChatSummary;
+  position: number;
   messages: SavedMessage[];
 }
 
@@ -38,9 +48,14 @@ export const savedChats = {
       model_mode: modelMode,
       ...(memoryLimit !== undefined ? { memory_limit: memoryLimit } : {}),
     };
-    return apiRequest<ChatDetail>(
+    return apiRequest<SentTurn>(
       `/api/chats/${chatId}/messages`,
       jsonRequest('POST', body),
     );
   },
+  rate: (chatId: string, turnId: string, rating: Rating) =>
+    apiRequest<void>(
+      `/api/chats/${chatId}/turns/${turnId}/rating`,
+      jsonRequest('PUT', { rating }),
+    ),
 };

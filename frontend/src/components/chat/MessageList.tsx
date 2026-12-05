@@ -4,6 +4,7 @@ import { Fragment, useEffect, useRef } from 'react';
 import { observer } from 'mobx-react-lite';
 
 import type { ChatStore } from '@/stores';
+import { RatingButtons } from './RatingButtons';
 import { formatMessageCount } from './MemoryWindowControl';
 import styles from './Chat.module.css';
 
@@ -76,6 +77,9 @@ export const MessageList = observer(({ store }: MessageListProps) => {
                   >
                     {message.content}
                   </div>
+                  {!isUser && message.turn_id && (
+                    <RatingButtons store={store} message={message} />
+                  )}
                 </article>
               </Fragment>
             );

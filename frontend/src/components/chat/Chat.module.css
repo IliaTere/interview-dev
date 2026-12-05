@@ -639,3 +639,34 @@
     max-width: 100%;
   }
 }
+
+.rating {
+  display: inline-flex;
+  gap: 4px;
+  padding-left: 4px;
+}
+
+.ratingButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ratingButton:hover {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.ratingButton[aria-pressed='true'] {
+  border-color: var(--border);
+  background: var(--assistant-bg);
+  color: var(--text);
+}

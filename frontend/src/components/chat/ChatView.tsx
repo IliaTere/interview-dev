@@ -148,6 +148,9 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
         <MessageList store={store} />
 
         {logoutError && <p className={styles.errorBanner} role="alert">{logoutError}</p>}
+        {store.ratingError && (
+          <p className={styles.errorBanner} role="alert">{store.ratingError}</p>
+        )}
         {store.error && (
           <div className={styles.errorBanner} role="alert">
             <p className={styles.errorText}>{store.error}</p>

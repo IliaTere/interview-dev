@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
+import { ChatApiError } from '@/api';
 import type { ChatMessage } from '@/api';
 import { ChatStore } from './ChatStore';
 
@@ -124,6 +125,7 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
   const chat = { id: '', title: 'Привет', revision: 0, updated_at: '2026-11-26T12:00:00Z' };
   const detail = {
     chat,
+    position: 1,
     messages: [
       { id: 'saved-user', role: 'user' as const, content: 'Привет' },
       { id: 'saved-assistant', role: 'assistant' as const, content: 'Ответ' },
@@ -134,6 +136,7 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
     get: async () => detail,
     rename: async () => chat,
     delete: async () => {},
+    rate: async () => {},
     create: async (id: string) => {
       creates.push(id);
       if (creates.length === 1) throw new Error('Ответ на создание потерян');
@@ -243,11 +246,13 @@ describe('ChatStore sliding window memory', () => {
       get: async () => ({ chat, messages: [] }),
       rename: async () => chat,
       delete: async () => {},
+    rate: async () => {},
       create: async () => chat,
       send: async (_chatId: string, _id: string, content: string, memoryLimit?: number) => {
         sentLimits.push(memoryLimit);
         return {
           chat,
+          position: 1,
           messages: [
             { id: 'u1', role: 'user' as const, content },
             { id: 'a1', role: 'assistant' as const, content: 'Ок' },
@@ -335,4 +340,150 @@ test('manual even window sends valid full history and keeps UI on turn boundarie
   expect(calls.every((history) => history[0].role === 'user')).toBe(true);
   expect(store.memoryWindowStartIndex).toBe(6);
   expect(store.retainedHistoryCount).toBe(2);
+});
+
+describe('ChatStore delta responses and ratings', () => {
+  test('appends the next turn and refetches after a position gap', async () => {
+    const chat = { id: 'chat-1', title: 'Чат', revision: 0, updated_at: '2026-12-04T00:00:00Z' };
+    const first = [
+      { id: 'u1', turn_id: 'turn-1', role: 'user' as const, content: 'Первый' },
+      { id: 'a1', turn_id: 'turn-1', role: 'assistant' as const, content: 'Ответ 1' },
+    ];
+    let detail = { chat, messages: first };
+    let gets = 0;
+    const storage = {
+      list: async () => [chat],
+      get: async () => {
+        gets += 1;
+        return detail;
+      },
+      rename: async () => chat,
+      delete: async () => {},
+      rate: async () => {},
+      create: async () => chat,
+      send: async (_chatId: string, _id: string, content: string) => {
+        if (content === 'Первый') return { chat, position: 1, messages: first };
+        const second = [
+          { id: 'u2', turn_id: 'turn-2', role: 'user' as const, content },
+          { id: 'a2', turn_id: 'turn-2', role: 'assistant' as const, content: 'Ответ 2' },
+        ];
+        detail = { chat, messages: [...first, ...second] };
+        return { chat, position: 2, messages: second };
+      },
+    };
+    const store = new ChatStore(undefined, storage);
+
+    store.activeChatId = chat.id;
+    store.setInput('Первый');
+    await store.sendMessage();
+    expect(store.messages).toHaveLength(2);
+    expect(gets).toBe(0);
+    store.setInput('Второй');
+    await store.sendMessage();
+    expect(store.messages).toHaveLength(4);
+    expect(gets).toBe(0);
+    const third = [
+      { id: 'u3', turn_id: 'turn-3', role: 'user' as const, content: 'Третий' },
+      { id: 'a3', turn_id: 'turn-3', role: 'assistant' as const, content: 'Ответ 3' },
+    ];
+    detail = { chat, messages: [...detail.messages, ...third] };
+    storage.send = async () => ({ chat, position: 5, messages: third });
+    store.setInput('Третий');
+    await store.sendMessage();
+    expect(gets).toBe(1);
+    expect(store.messages).toHaveLength(6);
+  });
+
+  test('keeps the draft and refreshes history after chat_busy', async () => {
+    const chat = { id: 'chat-1', title: 'Чат', revision: 2, updated_at: '2026-12-04T00:00:00Z' };
+    const existing = [
+      { id: 'u1', role: 'user' as const, content: 'Сохранённый' },
+      { id: 'a1', role: 'assistant' as const, content: 'Ответ' },
+    ];
+    let gets = 0;
+    const storage = {
+      list: async () => [chat],
+      get: async () => {
+        gets += 1;
+        return { chat, messages: existing };
+      },
+      rename: async () => chat,
+      delete: async () => {},
+      rate: async () => {},
+      create: async () => chat,
+      send: async () => {
+        throw new ChatApiError('Чат занят', 409, 'chat_busy');
+      },
+    };
+    const store = new ChatStore(undefined, storage);
+
+    store.activeChatId = chat.id;
+    store.messages = existing;
+    store.setInput('Черновик');
+    await store.sendMessage();
+    expect(store.input).toBe('Черновик');
+    expect(store.messages).toEqual(existing);
+    expect(store.error).toBe('Чат занят');
+    expect(gets).toBe(1);
+  });
+
+  test('toggles rating and rolls it back when saving fails', async () => {
+    const chat = { id: 'chat-1', title: 'Чат', revision: 1, updated_at: '2026-12-04T00:00:00Z' };
+    const ratings: Array<number | null> = [];
+    let fail = false;
+    const storage = {
+      list: async () => [chat],
+      get: async () => ({ chat, messages: [] }),
+      rename: async () => chat,
+      delete: async () => {},
+      rate: async (_chatId: string, _turnId: string, rating: number | null) => {
+        if (fail) throw new Error('Сбой оценки');
+        ratings.push(rating);
+      },
+      create: async () => chat,
+      send: async () => ({ chat, position: 1, messages: [] }),
+    };
+    const store = new ChatStore(undefined, storage);
+
+    store.activeChatId = chat.id;
+    store.messages = [{ id: 'a1', turn_id: 'turn-1', role: 'assistant', content: 'Ответ' }];
+    await store.rateMessage('a1', 1);
+    expect(store.messages[0].rating).toBe(1);
+    await store.rateMessage('a1', 1);
+    expect(store.messages[0].rating).toBeNull();
+    fail = true;
+    await store.rateMessage('a1', -1);
+    expect(store.messages[0].rating).toBeNull();
+    expect(store.ratingError).toBe('Сбой оценки');
+    expect(ratings).toEqual([1, null]);
+  });
+
+  test('ignores a second click while the rating request is in flight', async () => {
+    const chat = { id: 'chat-1', title: 'Чат', revision: 1, updated_at: '2026-12-04T00:00:00Z' };
+    let resolveRating: (() => void) | null = null;
+    let calls = 0;
+    const storage = {
+      list: async () => [chat],
+      get: async () => ({ chat, messages: [] }),
+      rename: async () => chat,
+      delete: async () => {},
+      rate: () => {
+        calls += 1;
+        return new Promise<void>((resolve) => {
+          resolveRating = resolve;
+        });
+      },
+      create: async () => chat,
+      send: async () => ({ chat, position: 1, messages: [] }),
+    };
+    const store = new ChatStore(undefined, storage);
+
+    store.activeChatId = chat.id;
+    store.messages = [{ id: 'a1', turn_id: 'turn-1', role: 'assistant', content: 'Ответ' }];
+    const first = store.rateMessage('a1', 1);
+    await store.rateMessage('a1', 1);
+    expect(calls).toBe(1);
+    resolveRating!();
+    await first;
+  });
 });

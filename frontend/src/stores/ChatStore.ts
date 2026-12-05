@@ -10,10 +10,12 @@ import type {
   MemoryState,
   ModelMode,
 } from '@/api';
-import type { ChatDetail, ChatSummary, savedChats } from '@/api/chats';
+import type { ChatDetail, ChatSummary, Rating, SentTurn, savedChats } from '@/api/chats';
 
 export interface UiChatMessage extends ChatMessage {
   id: string;
+  turn_id?: string;
+  rating?: Rating;
   meta?: GenerationMetadata;
 }
 
@@ -47,12 +49,14 @@ export class ChatStore {
   isNavigating = false;
   error: string | null = null;
   navigationError: string | null = null;
+  ratingError: string | null = null;
   chats: ChatSummary[] = [];
   activeChatId: string | null = null;
 
   private sequence = 0;
   private draftId: string | null = null;
   private failedTurn: { id: string; content: string } | null = null;
+  private readonly ratingsInFlight = new Set<string>();
 
   constructor(
     private readonly sendChat: SendChatFn = sendChatTurn,
@@ -231,17 +235,14 @@ export class ChatStore {
       if (this.storage) {
         const chatId = await this.ensureChat(this.storage);
         const memoryLimit = this.memoryMode === 'manual' ? this.memoryLimit : undefined;
-        const detail = await this.storage.send(
+        const sent = await this.storage.send(
           chatId,
           turnId,
           content,
           memoryLimit,
           this.modelMode,
         );
-        runInAction(() => {
-          this.messages = detail.messages;
-          this.updateChat(detail.chat);
-        });
+        await this.showSentTurn(this.storage, sent);
       } else {
         const fullHistory = [...this.messages, userMessage];
         const history = fullHistory.map(({ role, content }) => ({ role, content }));
@@ -268,18 +269,89 @@ export class ChatStore {
           });
         });
       }
-      runInAction(() => { this.failedTurn = null; });
+      runInAction(() => {
+        this.failedTurn = null;
+      });
     } catch (err) {
       runInAction(() => {
         this.failedTurn = { id: turnId, content };
         this.input = content;
         this.error = this.describeError(err, 'Не удалось получить ответ. Попробуйте ещё раз.');
       });
+      if (err instanceof ChatApiError && ['chat_busy', 'chat_changed'].includes(err.code ?? '')) {
+        await this.refreshAfterConflict();
+      }
     } finally {
       runInAction(() => {
         this.pendingMessage = null;
         this.isLoading = false;
       });
+    }
+  }
+
+  async rateMessage(messageId: string, value: 1 | -1): Promise<void> {
+    const message = this.messages.find((item) => item.id === messageId);
+    const chatId = this.activeChatId;
+    if (!this.storage || !chatId || !message?.turn_id) return;
+    if (this.ratingsInFlight.has(messageId)) return;
+
+    const previous = message.rating ?? null;
+    const next = previous === value ? null : value;
+    this.ratingsInFlight.add(messageId);
+    this.ratingError = null;
+    this.setRating(messageId, next);
+    try {
+      await this.storage.rate(chatId, message.turn_id, next);
+    } catch (err) {
+      runInAction(() => {
+        this.setRating(messageId, previous);
+        this.ratingError = this.describeError(err, 'Не удалось сохранить оценку.');
+      });
+    } finally {
+      runInAction(() => {
+        this.ratingsInFlight.delete(messageId);
+      });
+    }
+  }
+
+  private setRating(messageId: string, rating: Rating): void {
+    this.messages = this.messages.map((item) =>
+      item.id === messageId ? { ...item, rating } : item,
+    );
+  }
+
+  private async showSentTurn(storage: typeof savedChats, sent: SentTurn): Promise<void> {
+    const isNext = sent.position === this.messages.length / 2 + 1;
+    runInAction(() => {
+      this.updateChat(sent.chat);
+      if (this.activeChatId === sent.chat.id && isNext) {
+        this.messages = [...this.messages, ...sent.messages];
+      }
+    });
+    if (isNext && this.activeChatId === sent.chat.id) return;
+    try {
+      const detail = await storage.get(sent.chat.id);
+      runInAction(() => {
+        this.messages = detail.messages;
+        this.updateChat(detail.chat);
+      });
+    } catch (err) {
+      runInAction(() => {
+        this.navigationError = this.describeError(err, 'Не удалось обновить чат.');
+      });
+    }
+  }
+
+  private async refreshAfterConflict(): Promise<void> {
+    if (!this.storage || !this.activeChatId) return;
+    try {
+      const detail = await this.storage.get(this.activeChatId);
+      runInAction(() => {
+        this.messages = detail.messages;
+        this.updateChat(detail.chat);
+      });
+    } catch {
+      // Сохраняем исходный конфликт; retry повторит проверку ревизии.
     }
   }
 
@@ -326,6 +398,7 @@ export class ChatStore {
   private clearDraft(): void {
     this.input = '';
     this.error = null;
+    this.ratingError = null;
     this.failedTurn = null;
     this.draftId = null;
   }
