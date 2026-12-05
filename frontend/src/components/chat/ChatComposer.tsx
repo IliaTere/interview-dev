@@ -5,6 +5,7 @@ import { observer } from 'mobx-react-lite';
 
 import type { ChatStore } from '@/stores';
 import { MemoryWindowControl } from './MemoryWindowControl';
+import { ModelModeControl } from './ModelModeControl';
 import styles from './Chat.module.css';
 
 const MAX_TEXTAREA_HEIGHT = 180;
@@ -53,7 +54,10 @@ export const ChatComposer = observer(({ store, disabled }: ChatComposerProps) =>
         disabled={disabled || store.busy}
       />
       <div className={styles.composerFooter}>
-        <MemoryWindowControl store={store} disabled={disabled} />
+        <div className={styles.composerOptions}>
+          <MemoryWindowControl store={store} disabled={disabled} />
+          <ModelModeControl store={store} disabled={disabled} />
+        </div>
         <button
           type="submit"
           className={styles.sendButton}

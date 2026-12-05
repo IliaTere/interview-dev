@@ -1,17 +1,19 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
-from controllers.chat import ChatMessage, get_chat_service
+from controllers.chat import ChatMessage, GenerationMetadata, get_chat_service
 from models import Chat, ChatTurn
 from services.accounts import SESSION_COOKIE, AccountService
 from services.chat import ChatService
 from services.chat_storage import ChatStorage
+from services.conversation import ConversationService
 from services.memory import MAX_MEMORY_LIMIT, MIN_MEMORY_LIMIT
+from services.model_router import ModelMode
 
 router = APIRouter(prefix='/api/chats', tags=['chats'], route_class=DishkaRoute)
 
@@ -29,15 +31,25 @@ class ChatSummary(BaseModel):
 
     id: UUID
     title: str
+    revision: int
     updated_at: datetime
 
 
 class SavedMessage(ChatMessage):
     id: str
+    turn_id: UUID | None = None
+    rating: int | None = None
+    meta: GenerationMetadata | None = None
 
 
 class ChatDetail(BaseModel):
     chat: ChatSummary
+    messages: list[SavedMessage]
+
+
+class SentTurn(BaseModel):
+    chat: ChatSummary
+    position: int
     messages: list[SavedMessage]
 
 
@@ -54,6 +66,10 @@ class RenameChat(BaseModel):
     ]
 
 
+class RateTurn(BaseModel):
+    rating: Literal[1, -1] | None
+
+
 class SendTurn(BaseModel):
     id: UUID
     content: Annotated[
@@ -66,22 +82,31 @@ class SendTurn(BaseModel):
             pattern=r'^[^\x00]+$',
         ),
     ]
-    memory_limit: StrictInt | None = Field(
-        default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT
-    )
+    memory_limit: StrictInt | None = Field(default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT)
+    model_mode: ModelMode = 'auto'
+
+
+def _turn_messages(turn: ChatTurn) -> list[SavedMessage]:
+    return [
+        SavedMessage(
+            id=f'{turn.id}-user',
+            turn_id=turn.id,
+            role='user',
+            content=turn.user_content,
+        ),
+        SavedMessage(
+            id=f'{turn.id}-assistant',
+            turn_id=turn.id,
+            role='assistant',
+            content=turn.assistant_content,
+            rating=turn.rating,
+            meta=(GenerationMetadata.model_validate(turn.generation) if turn.generation else None),
+        ),
+    ]
 
 
 def _detail(chat: Chat, turns: list[ChatTurn]) -> ChatDetail:
-    messages = []
-    for turn in turns:
-        messages.extend(
-            (
-                SavedMessage(id=f'{turn.id}-user', role='user', content=turn.user_content),
-                SavedMessage(
-                    id=f'{turn.id}-assistant', role='assistant', content=turn.assistant_content
-                ),
-            )
-        )
+    messages = [message for turn in turns for message in _turn_messages(turn)]
     return ChatDetail(chat=ChatSummary.model_validate(chat), messages=messages)
 
 
@@ -129,16 +154,32 @@ async def send_message(
     chat_id: UUID,
     payload: SendTurn,
     owner: Owner,
-    storage: FromDishka[ChatStorage],
+    conversations: FromDishka[ConversationService],
     service: Annotated[ChatService, Depends(get_chat_service)],
-) -> ChatDetail:
-    return _detail(
-        *await storage.send(
-            owner,
-            chat_id,
-            payload.id,
-            payload.content,
-            service,
-            memory_limit=payload.memory_limit,
-        )
+) -> SentTurn:
+    chat, turn = await conversations.send(
+        owner,
+        chat_id,
+        payload.id,
+        payload.content,
+        service,
+        memory_limit=payload.memory_limit,
+        model_mode=payload.model_mode,
     )
+    return SentTurn(
+        chat=ChatSummary.model_validate(chat),
+        position=turn.position,
+        messages=_turn_messages(turn),
+    )
+
+
+@router.put('/{chat_id}/turns/{turn_id}/rating', status_code=204)
+async def rate_turn(
+    chat_id: UUID,
+    turn_id: UUID,
+    payload: RateTurn,
+    owner: Owner,
+    storage: FromDishka[ChatStorage],
+) -> Response:
+    await storage.rate(owner, chat_id, turn_id, payload.rating)
+    return Response(status_code=204)

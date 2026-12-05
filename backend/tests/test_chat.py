@@ -169,11 +169,14 @@ def test_chad_mode_success_with_mock_transport(client: TestClient) -> None:
         },
     )
     assert resp.status_code == 200
-    assert resp.json() == {'message': {'role': 'assistant', 'content': 'Ответ от модели Chad'}}
+    assert resp.json()['message'] == {'role': 'assistant', 'content': 'Ответ от модели Chad'}
+    assert resp.json()['meta']['model'] == 'gpt-4.1-mini'
+    assert resp.json()['meta']['route_reason'] == 'simple_request'
+    assert resp.json()['meta']['memory']['mode'] == 'auto'
     assert captured['url'] == 'https://ask.chadgpt.ru/api/v1/chat/completions'
     assert captured['auth'] == 'Bearer sk-chad-secret-test'
     assert captured['body'] == {
-        'model': 'gpt-6.2-sol',
+        'model': 'gpt-4.1-mini',
         'messages': [
             {'role': 'user', 'content': 'Привет'},
             {'role': 'assistant', 'content': 'Здравствуйте!'},
@@ -310,6 +313,10 @@ def test_sliding_window_memory_limit_trims_messages_sent_to_model(client: TestCl
     assert resp_single.status_code == 200
     assert captured_messages[1] == [full_history[-1]]
 
+    resp_even = client.post('/api/chat', json={'messages': full_history, 'memory_limit': 4})
+    assert resp_even.status_code == 200
+    assert captured_messages[2] == full_history[-3:]
+
 
 @pytest.mark.parametrize('invalid_limit', [0, -5, 101, True, '3', 2.5])
 def test_validation_rejects_invalid_memory_limit(
@@ -326,3 +333,125 @@ def test_validation_rejects_invalid_memory_limit(
     )
     assert resp.status_code == 422
     assert resp.json()['code'] == 'validation_error'
+
+
+def test_auto_memory_summary_round_trip(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    monkeypatch.setenv('CONTEXT_RECENT_TURNS', '1')
+    monkeypatch.setenv('SUMMARY_BATCH', '1')
+    history = [
+        {'role': 'user', 'content': 'Меня зовут Илья'},
+        {'role': 'assistant', 'content': 'Запомнил'},
+        {'role': 'user', 'content': 'Я пишу на Python'},
+        {'role': 'assistant', 'content': 'Понял'},
+        {'role': 'user', 'content': 'Продолжим'},
+    ]
+
+    first = client.post('/api/chat', json={'messages': history})
+    assert first.status_code == 200
+    first_memory = first.json()['meta']['memory']
+    assert first_memory['summary_revision'] == 1
+    assert first_memory['summary_updated'] is True
+    assert first_memory['summary_model'] == 'demo'
+    assert 'Меня зовут Илья' in first_memory['summary']
+
+    second = client.post(
+        '/api/chat',
+        json={
+            'messages': [
+                *history,
+                first.json()['message'],
+                {'role': 'user', 'content': 'Что дальше?'},
+            ],
+            'memory': {
+                'summary': first_memory['summary'],
+                'revision': first_memory['summary_revision'],
+            },
+        },
+    )
+    assert second.status_code == 200
+    second_memory = second.json()['meta']['memory']
+    assert second_memory['summary_revision'] == 2
+    assert 'Меня зовут Илья' in second_memory['summary']
+    assert 'Я пишу на Python' in second_memory['summary']
+
+
+def test_auto_memory_rejects_mismatched_client_revision(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    response = client.post(
+        '/api/chat',
+        json={
+            'messages': [{'role': 'user', 'content': 'Привет'}],
+            'memory': {'summary': 'Чужое состояние', 'revision': 2},
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()['code'] == 'invalid_memory_state'
+
+
+def test_summary_usage_is_attached_to_chat_response(client: TestClient) -> None:
+    calls: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        calls.append(body)
+        first_message = body['messages'][0]
+        is_summary = first_message['role'] == 'system' and 'Ты ведёшь' in first_message['content']
+        return httpx.Response(
+            200,
+            json={
+                'choices': [
+                    {
+                        'message': {
+                            'role': 'assistant',
+                            'content': 'Сжатая память' if is_summary else 'Основной ответ',
+                        }
+                    }
+                ],
+                'usage': (
+                    {'prompt_tokens': 100, 'completion_tokens': 20}
+                    if is_summary
+                    else {'prompt_tokens': 50, 'completion_tokens': 5}
+                ),
+            },
+        )
+
+    settings = Settings(
+        chat_mode='chad',
+        chad_api_key='test-key',
+        chad_model='quality',
+        chad_fast_model='fast',
+        chad_api_base_url='https://ask.chadgpt.ru/api/v1',
+        chad_timeout_seconds=10,
+        context_recent_turns=1,
+        summary_batch=1,
+    )
+    chad = ChadClient(
+        api_key=settings.chad_api_key,
+        model=settings.chad_model,
+        transport=httpx.MockTransport(handler),
+    )
+    app.dependency_overrides[get_chat_service] = lambda: ChatService(settings, chad)
+    history = [
+        {'role': 'user', 'content': 'Первый'},
+        {'role': 'assistant', 'content': 'Ответ 1'},
+        {'role': 'user', 'content': 'Второй'},
+        {'role': 'assistant', 'content': 'Ответ 2'},
+        {'role': 'user', 'content': 'Третий'},
+    ]
+
+    response = client.post('/api/chat', json={'messages': history})
+
+    assert response.status_code == 200
+    assert len(calls) == 2
+    memory = response.json()['meta']['memory']
+    assert memory['summary_updated'] is True
+    assert memory['summary_model'] == 'fast'
+    assert memory['summary_prompt_tokens'] == 100
+    assert memory['summary_completion_tokens'] == 20
+    assert response.json()['meta']['prompt_tokens'] == 50
+    assert response.json()['meta']['completion_tokens'] == 5

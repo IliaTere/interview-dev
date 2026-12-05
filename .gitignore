@@ -18,5 +18,8 @@ frontend/.next/
 frontend/out/
 frontend/tsconfig.tsbuildinfo
 
+# Evaluation output
+backend/evals/results/
+
 # OS
 .DS_Store
