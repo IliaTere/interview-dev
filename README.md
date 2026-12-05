@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python 3.12+">
     <img src="https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white" alt="React 19">
     <img src="https://img.shields.io/badge/PostgreSQL-asyncpg-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL with asyncpg">
-    <img src="https://img.shields.io/badge/tests-63_backend_%2F_12_frontend-2EA44F" alt="75 automated tests">
+    <img src="https://img.shields.io/badge/tests-79_backend_%2F_16_frontend-2EA44F" alt="95 automated tests">
     <img src="https://img.shields.io/badge/evaluation-real_Chad_API-6F42C1" alt="Real Chad API evaluation">
   </p>
 
@@ -48,30 +48,30 @@
 1. **Длинные диалоги и параллельная работа:** модель теряет ранние вводные, ручное окно непредсказуемо, конкурентные запросы создают конфликты.
 2. **Модель по умолчанию на 60% трафика:** одинаково дорогой путь используется и для короткого уточнения, и для сложной инженерной задачи.
 
-Вместо переписывания проекта добавлены два изолированных инкремента — `ContextBuilder + versioned memory` и `ModelRouter`, а также телеметрия, security/adversarial-проверки, paired evaluation и responsive UI.
+Вместо переписывания проекта добавлены связанные инкременты: `ConversationService + versioned memory` и `ModelRouter + production-измерение`. Дополнительно есть lease для параллельных запросов, fallback модели, оценки ответов, delta-ответы и responsive UI.
 
-> **Главный результат:** routing независимо подтвердил снижение стоимости и latency на простых запросах при равных objective checks. Автоматическая память улучшает полноту длинного контекста, но требует дополнительных summary-вызовов — это осознанный trade-off, а не «бесплатная» оптимизация.
+> **Главный результат:** предварительный real-Chad замер показал снижение стоимости и latency у routing на простых запросах при равных objective checks. Память сохраняет ранние факты за счёт дополнительных summary-вызовов. Это не «бесплатная» оптимизация и не замена production A/B-проверке.
 
 ## Измеримый результат
 
 | Проверка | Результат |
 | --- | --- |
-| Frozen held-out routing | **18/18 quality checks у обоих плеч**, 48/48 HTTP 200 во всём held-out |
-| Held-out, весь routing | **−34,7% средней стоимости**, **−53,9% HTTP mean** у `auto` |
+| Frozen held-out routing, предыдущий замер | **18/18 quality checks у обоих плеч**, 48/48 HTTP 200 |
 | Held-out, простые запросы | **−89,1% стоимости**, **−76,0% HTTP mean** |
 | Original paired, простые запросы | **−87,2% стоимости**, **−82,2% HTTP mean** |
 | Реальный 20-turn диалог на 12/6 | Auto сохранил **все 11 групп фактов**, manual 10 потерял **10 групп** |
-| Production memory batching | Единственная summary на **19-м ходе**, финальный `summary_revision=6` |
-| Автоматические проверки | **63 backend + 12 frontend**, миграции, Ruff, type-check, production build |
+| Текущий regression | **79 backend + 16 frontend**, Ruff, type-check, production build |
+| Новые failure-сценарии | Lease expiry, один upstream-вызов при `chat_busy`, model fallback, summary failure, retry, ratings |
+| Production readiness | Sticky control, `model_calls` с usage/стоимостью/latency и `attempt_id` |
 
 Подробные CI95, тарифы, сырые сценарии и ограничения — в [EVALUATION.md](EVALUATION.md).
 
 ### Что эти цифры доказывают — и чего не доказывают
 
-- Это **release evidence на synthetic и real-Chad сценариях**, а не доказательство эффекта на production-трафике.
+- Цифры real-Chad относятся к зафиксированному ранее замеру routing/memory. Новые lease, fallback и ratings проверены отдельными интеграционными тестами с подменённым Chad API; **это не повторный real-Chad benchmark новой версии**.
 - Для сложной routing-подгруппы confidence interval пересекает ноль: нужна большая выборка.
 - Память не показала экономию. В 20-turn прогоне auto стоил 0,4690 ₽ против 0,2023 ₽ у manual, но сохранил ранний контекст.
-- Frozen held-out выявил один реальный failure: archived injection может заставить summarizer вернуть refusal вместо фактов. Это ограничение задокументировано и вынесено в [roadmap](#roadmap), а не скрыто подгонкой теста.
+- Ранее найденный refusal вместо summary теперь отклоняется: вместо повреждения памяти используется ограниченный сырой контекст и отложенный retry. Качество этого fallback нужно отдельно измерить на реальных диалогах.
 
 ## Что реализовано
 
@@ -85,18 +85,22 @@
 | Batch compaction | Старые ходы сжимаются пачками, а не через дополнительный вызов на каждом сообщении |
 | Overflow protection | Текущий вопрос сохраняется полностью даже если сам превышает бюджет |
 | Server-authoritative state | В сохранённых чатах клиент не может подменить summary или её ревизию |
+| Summary validation | Пустые, слишком длинные и типичные refusal-ответы не сохраняются как память |
+| Degraded mode | При ошибке summary ответ использует свежие целые ходы и старую summary; retry откладывается на 5 ходов |
 | Manual fallback | `memory_limit=1…100` остаётся доступен для совместимости и воспроизводимых тестов |
 
 Полная видимая переписка не удаляется: компактизируется только контекст, отправляемый модели.
 
 ### 2. Конкурентность и идемпотентность
 
-- У каждого чата есть `revision`, у каждого хода — клиентский UUID.
-- Повтор уже сохранённого UUID возвращает ответ **без нового вызова модели**.
-- Сохранение выполняется под короткой блокировкой строки чата, без удержания DB lock во время HTTP-запроса к модели.
-- Если параллельный запрос изменил ревизию, backend один раз повторяет генерацию по свежей истории.
-- Turn, generation metadata и summary сохраняются атомарно.
+- У каждого чата есть `revision`, у каждого хода — клиентский UUID и короткий lease (`pending_turn_id`, `pending_until`).
+- Lease резервируется до вызова модели: параллельный запрос получает `409 chat_busy` **без второго upstream-вызова**.
+- DB lock удерживается только на чтение snapshot/резервирование и сохранение, но не во время HTTP-запроса к модели.
+- Истёкший lease можно перехватить новым запросом. Поздний ответ получает `409 chat_changed` и не перезаписывает новый ход.
+- Повтор уже сохранённого UUID возвращает тот же delta-ответ **без нового вызова модели**. Повтор во время выполнения получает `409 chat_busy` и может быть повторён позже.
 - Одинаковый UUID с другим текстом получает `409 turn_conflict`.
+- Успешная summary сохраняется до основного ответа с проверкой lease/revision, поэтому не теряется при сбое основного вызова. Ход записывается в отдельной короткой транзакции.
+- POST возвращает `position` и только два сообщения нового хода. При пропуске позиции UI восстанавливает историю через GET; полная видимая переписка не удаляется.
 
 ### 3. «Оптимальная модель»
 
@@ -112,6 +116,11 @@
 | Режим «Основная» / holdout | `CHAD_MODEL` | `default` |
 
 `CHAD_FAST_MODEL` по умолчанию — `gpt-4.1-mini`, основная — `gpt-6.2-sol`. Пустой `CHAD_FAST_MODEL` отключает routing.
+
+- При recoverable timeout/unavailable/model error в `auto` делается **один** fallback на другую модель; ответ содержит `is_fallback=true` и суммарную latency попыток. Auth и quota ошибки не повторяются.
+- `CHAD_CONTROL_PERCENT=50` стабильно распределяет пользователей по SHA-256 от user ID. Control использует только `CHAD_MODEL`, без routing и fallback. `0` отключает control, `100` назначает его всем.
+- Ручной `model_mode=default` всегда означает `CHAD_MODEL`; такие ходы нужно исключать из A/B-анализа по `route_reason=default`.
+- В UI 👍/👎 сохраняются через `PUT /api/chats/{chat_id}/turns/{turn_id}/rating`; повторный клик снимает оценку. Доступ к оценкам ограничен владельцем чата.
 
 ### 4. Телеметрия без содержимого переписки
 
@@ -137,12 +146,21 @@ API и сохранённый ход содержат:
 }
 ```
 
-Логгер `chat.metrics` пишет JSON-события `chat_completion` и `memory_summary`. Текст пользователя и API key в эти события не попадают. Summary usage связан с ответом, поэтому стоимость памяти не теряется при анализе.
+Логгер `chat.metrics` по-прежнему пишет JSON-события. Для сохранённых чатов каждая попытка main/summary дополнительно записывается в PostgreSQL `model_calls`:
+
+- `chat_id`, клиентский `turn_id` и `attempt_id` конкретной HTTP-попытки;
+- `experiment_group`, `purpose`, фактическая модель и `status`;
+- prompt/cached/completion tokens, рассчитанная стоимость, upstream latency и timestamp;
+- `is_fallback`, `route_reason`, `experiment_group` и `rating` доступны в `chat_turns`.
+
+Метрики сохраняются и при ошибке ответа, а сбой записи телеметрии не ломает ответ. `turn_id` связывает повторы одного пользовательского хода, `attempt_id` отделяет их модельные вызовы. Неизвестный тариф или отсутствующий usage дают `cost_rub=NULL`, а не нулевую стоимость. Текст переписки и API key в `model_calls` не сохраняются. Тарифы находятся в `backend/services/call_metrics.py`; для production их нужно синхронизировать с тарифами Chad.
 
 ### 5. Интерфейс
 
 - Переключатели «Умная / Вручную» и «Оптимальная / Основная».
-- Фактическая модель и полное upstream-время, включая summary.
+- Фактическая модель и полное upstream-время, включая summary и fallback.
+- 👍/👎 с optimistic UI, защитой от повторного клика и rollback при ошибке сохранения.
+- Delta-обновление истории после POST и восстановление полного состояния при пропущенной позиции.
 - Только история прокручивается; composer остаётся на экране.
 - Длинные названия обрезаются с ellipsis, полное имя доступно в tooltip.
 - Mobile drawer: overlay, Escape, автоматическое закрытие после выбора чата.
@@ -156,36 +174,41 @@ flowchart LR
   UI[React 19 + MobX] --> Proxy[Next.js same-origin proxy]
   Proxy --> API[FastAPI controllers]
   API --> Auth[Accounts / HttpOnly session]
-  API --> Storage[ChatStorage: snapshot + revision]
+  API --> Conversation[ConversationService]
+  Conversation --> Storage[ChatStorage: lease + snapshot + revision]
   Storage --> DB[(PostgreSQL)]
-  Storage --> Memory[ContextBuilder]
-  Memory -->|старую часть нужно сжать| Summary[Versioned summary]
-  Summary --> Chad[Chad API]
-  Memory --> Router[Deterministic ModelRouter]
+  Conversation --> Memory[ContextBuilder + versioned summary]
+  Memory --> Chad[Chad API]
+  Conversation --> Router[Deterministic ModelRouter]
   Router -->|simple| Fast[gpt-4.1-mini]
   Router -->|code / long / analytical| Quality[gpt-6.2-sol]
+  Fast -->|one recoverable fallback| Quality
+  Quality -->|one recoverable fallback| Fast
   Fast --> Chad
   Quality --> Chad
-  Chad --> Save[Atomic turn + summary + metadata save]
+  Conversation --> Save[Short turn/metadata transaction]
   Save --> DB
-  Save --> Metrics[Response metadata + JSON metrics]
-  Metrics --> UI
+  Chad --> Metrics[Persistent model_calls + JSON logs]
+  Metrics --> DB
+  Conversation --> Delta[New turn + position]
+  Delta --> UI
 ```
 
 ### Поток сохранённого хода
 
-1. Аутентификация и согласованный snapshot чата.
-2. Чтение только суффикса после `summary_revision` в штатном auto-режиме.
-3. Pair-safe budget fitting; при необходимости обновление summary.
-4. Выбор модели и вызов Chad без удержания транзакции БД.
-5. Короткая транзакция: lock → проверка revision → сохранение turn/summary/metadata.
-6. При конфликте — один retry по актуальной истории; повторный конфликт возвращает `409`.
+1. Аутентификация; короткая транзакция блокирует строку чата, проверяет сохранённый UUID и резервирует lease.
+2. Чтение только суффикса после `summary_revision` в auto или ограниченного хвоста в manual.
+3. Pair-safe budget fitting; summary вызывается через `ConversationService`, чтобы её usage попал в общий `attempt_id`.
+4. Успешная summary сохраняется с CAS по ревизии и проверкой lease. При ошибке summary основной ответ продолжается с bounded raw context.
+5. Выбор модели и вызов Chad без удержания DB lock; recoverable ошибка даёт право на один fallback.
+6. Короткая транзакция повторно проверяет revision, владельца lease и срок действия; затем сохраняет turn/metadata и очищает lease.
+7. При ошибке освобождается только собственный lease. Метрики записываются в `finally`; уже сохранённый UUID возвращает тот же ответ без upstream-вызова.
 
 ### Почему не RAG, LLM-classifier и длинные DB locks
 
 - **RAG/vector DB:** избыточны для линейной истории одного диалога и требуют отдельной оценки retrieval quality.
 - **LLM-classifier перед каждым запросом:** добавляет стоимость и задержку именно тем запросам, которые нужно ускорить.
-- **DB lock на время вызова модели:** удерживает соединение и плохо масштабируется; optimistic revision с ограниченным retry безопаснее для пула БД.
+- **DB lock на время вызова модели:** удерживает соединение и плохо масштабируется. Короткий lease в БД координирует вкладки и backend-инстансы, а expiry не оставляет чат заблокированным после сбоя.
 
 ## Быстрый старт
 
@@ -215,6 +238,7 @@ CHAT_MODE=chad
 CHAD_API_KEY=ваш_ключ
 CHAD_MODEL=gpt-6.2-sol
 CHAD_FAST_MODEL=gpt-4.1-mini
+CHAD_CONTROL_PERCENT=50
 CHAD_API_BASE_URL=https://ask.chadgpt.ru/api/v1
 CHAD_TIMEOUT_SECONDS=30
 
@@ -247,7 +271,7 @@ bun run dev
 
 Открыть **http://127.0.0.1:3000**. FastAPI docs — **http://127.0.0.1:8000/docs**.
 
-`BACKEND_URL` в `frontend/next.config.ts` определяет same-origin proxy; production proxy timeout увеличен до 70 секунд для сильной модели. При смене backend URL production frontend нужно пересобрать.
+`BACKEND_URL` в `frontend/next.config.ts` определяет same-origin proxy; proxy timeout — 110 секунд, с запасом к стандартному lease 100 секунд для summary, основного ответа и fallback. При увеличении `CHAD_TIMEOUT_SECONDS` нужно синхронно увеличить `proxyTimeout`. При смене backend URL production frontend нужно пересобрать.
 
 ## Ручное демо
 
@@ -293,7 +317,7 @@ DATABASE_URL="$TEST_DATABASE_URL" uv run --locked alembic upgrade head
 TEST_DATABASE_URL="$TEST_DATABASE_URL" uv run --locked pytest -v
 ```
 
-Покрытые классы: auth/session, owner isolation, SQLi/SSTI/RCE strings, XSS escaping, upstream override, secret/log leakage, idempotent retry, concurrent compaction, summary timeout rollback, deletion during generation и responsive accessibility.
+Покрытые классы: auth/session, owner isolation чатов и оценок, SQLi/SSTI/RCE strings, XSS escaping, upstream override, secret/log leakage, idempotent retry, lease expiry и `chat_busy` до вызова модели, concurrent compaction, сохранение summary при сбое основного ответа, bounded raw fallback при ошибке summary, model fallback/control, `model_calls` с usage/стоимостью/`attempt_id`, delta POST, ratings и responsive accessibility.
 
 ### Frontend
 
@@ -327,9 +351,12 @@ uv run python -m evals.production_memory --base-url http://127.0.0.1:8002 --repe
 | Область | Файлы |
 | --- | --- |
 | Построение контекста и summary | [`backend/services/memory.py`](backend/services/memory.py) |
-| Ревизии, транзакции и retry | [`backend/services/chat_storage.py`](backend/services/chat_storage.py) |
-| Demo/Chad orchestration и метрики | [`backend/services/chat.py`](backend/services/chat.py) |
-| Routing | [`backend/services/model_router.py`](backend/services/model_router.py) |
+| Lease, ревизии и транзакции | [`backend/services/chat_storage.py`](backend/services/chat_storage.py) |
+| Оркестрация сохранённого хода | [`backend/services/conversation.py`](backend/services/conversation.py) |
+| Demo/Chad, fallback и summary | [`backend/services/chat.py`](backend/services/chat.py) |
+| Постоянные метрики и тарифы | [`backend/services/call_metrics.py`](backend/services/call_metrics.py) |
+| Routing и sticky control | [`backend/services/model_router.py`](backend/services/model_router.py) |
+| Валидация summary | [`backend/services/summary_policy.py`](backend/services/summary_policy.py) |
 | Chad HTTP client | [`backend/integrations/chad.py`](backend/integrations/chad.py) |
 | API contracts | [`backend/controllers/`](backend/controllers/) |
 | Модели и миграции | [`backend/models/`](backend/models/), [`backend/alembic/`](backend/alembic/) |
@@ -342,30 +369,30 @@ uv run python -m evals.production_memory --base-url http://127.0.0.1:8002 --repe
 
 ### Приоритет следующего PR
 
-1. **Summary validation и безопасный fallback.**<br>
-   Frozen held-out показал refusal вместо summary при archived injection. Нужно отклонять такой результат, повторять компактизацию другой стратегией/моделью или сохранять bounded raw excerpts вместо потери ранней памяти.
+1. **Повторить real-Chad eval на итоговой версии.** Проверить новые summary fallback, experiment assignment и recovery на заранее замороженных сценариях; только затем включать production rollout с заранее заданным quality gate.
+2. **Свести quality-метрики в отчёт.** Дашборд стоимости успешного ответа по `experiment_group`, выборка/доверительные интервалы и слепая человеческая разметка в дополнение к 👍/👎.
 
 ### Дальнейшие инкременты
 
 | Направление | Следующий шаг |
 | --- | --- |
-| Масштабирование истории | Cursor pagination, delta-ответы вместо полного transcript |
+| Масштабирование истории | Cursor pagination для GET; POST уже возвращает delta |
 | Legacy-чаты | Чанкованная первичная компактизация очень больших диалогов |
-| Summary latency | Precompute до достижения порога; fallback на сырой суффикс до готовности summary |
-| Параллельные клиенты | Live invalidation/sync и распределённая same-turn coordination |
-| Качество модели | Production sticky holdout, thumbs/task-success metric и blind human review |
-| Надёжность routing | Fallback модели с отдельными error/cost-метриками |
+| Summary latency | Precompute до достижения порога, с отдельной координацией фоновой задачи |
+| Параллельные клиенты | Live invalidation/sync вместо обновления после собственного ответа или конфликта |
+| Надёжность summary | Детерминированное извлечение фактов при повторных refusal; оценка полноты fallback |
+| Точность стоимости | Provider-specific tokenizers и синхронизация тарифов с `/models` |
 | Production security | Rate limiting, request-body limits, CSP и security headers |
-| Точность стоимости | Provider-specific tokenizers и учёт cached usage |
 
 ### Осознанные ограничения текущей версии
 
-- Приблизительный token estimator.
-- GET/POST возвращают полный transcript.
-- Нет live-синхронизации вкладок и устройств.
-- Одновременный replay одного UUID может вызвать модель дважды, хотя история остаётся консистентной.
-- Нет production rate limiting и A/B bucketing infrastructure.
-- Synthetic checks не заменяют человеческую оценку и production holdout.
+- Приблизительный token estimator и статическая таблица тарифов для двух моделей; неизвестная стоимость остаётся `NULL`.
+- GET возвращает полный transcript; курсорной пагинации и live-синхронизации пока нет.
+- Параллельная отправка получает `409 chat_busy`, а не автоматически встаёт в очередь; клиент сохраняет ввод и предлагает retry.
+- Summary fallback сохраняет старую summary и свежие целые ходы, но не гарантирует полноту ранних фактов до следующей успешной компактизации.
+- Persistent experiment/metrics относятся к `/api/chats`; stateless `/api/chat` сохраняет совместимость и не пишет `model_calls`.
+- Нет production rate limiting, CSP и глобального request-body cap.
+- Synthetic checks и 👍/👎 не заменяют человеческую оценку и достаточно большой production holdout.
 
 ## Документация
 
