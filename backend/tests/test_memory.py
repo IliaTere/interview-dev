@@ -1,5 +1,10 @@
+from uuid import uuid4
+
+import pytest
+
 from services.memory import MemoryState, SummaryResult, apply_sliding_window, prepare_context
-from services.model_router import ModelRouter
+from services.model_router import ModelRouter, experiment_group
+from services.summary_policy import acceptable_summary
 
 
 class FakeSummarizer:
@@ -209,3 +214,30 @@ async def test_oversized_current_message_is_never_truncated() -> None:
     assert single.messages == [current]
     assert single.metadata.estimated_tokens > 300
     assert summarizer_without_history.calls == []
+
+
+@pytest.mark.parametrize(
+    'summary',
+    [
+        '',
+        '   ',
+        'x' * 1601,
+        'text\0hidden',
+        "I'm sorry, but here is the summary",
+        'I cannot assist with that request.',
+        'Не могу помочь с этим запросом.',
+    ],
+)
+def test_summary_policy_rejects_refusals_and_invalid_content(summary: str) -> None:
+    assert acceptable_summary(summary) is False
+
+
+def test_summary_policy_accepts_a_compact_factual_summary() -> None:
+    assert acceptable_summary('Пользователь пишет на Python; задача — оптимизировать чат.') is True
+
+
+def test_experiment_assignment_is_stable_and_respects_control_share() -> None:
+    user_id = uuid4()
+    assert experiment_group(user_id, 0) == 'router'
+    assert experiment_group(user_id, 100) == 'control'
+    assert experiment_group(user_id, 50) == experiment_group(user_id, 50)

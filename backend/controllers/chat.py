@@ -54,6 +54,7 @@ class GenerationMetadata(BaseModel):
     model: str
     model_mode: ModelMode
     route_reason: str
+    is_fallback: bool = False
     latency_ms: int
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
@@ -62,9 +63,7 @@ class GenerationMetadata(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage]
-    memory_limit: StrictInt | None = Field(
-        default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT
-    )
+    memory_limit: StrictInt | None = Field(default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT)
     memory: MemoryStatePayload | None = None
     model_mode: ModelMode = 'auto'
 

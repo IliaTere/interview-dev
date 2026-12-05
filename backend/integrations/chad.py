@@ -39,6 +39,7 @@ class ChadCompletion:
     latency_ms: int
     prompt_tokens: int | None
     completion_tokens: int | None
+    cached_tokens: int | None = None
 
 
 def _extract_error_meta(response: httpx.Response) -> tuple[str | None, str | None]:
@@ -148,12 +149,15 @@ class ChadClient:
         usage = payload.get('usage') if isinstance(payload, dict) else None
         if not isinstance(usage, dict):
             usage = {}
+        details = usage.get('prompt_tokens_details')
+        cached_tokens = details.get('cached_tokens') if isinstance(details, dict) else None
         return ChadCompletion(
             content=_extract_reply_content(payload),
             model=selected_model,
             latency_ms=latency_ms,
             prompt_tokens=_optional_int(usage.get('prompt_tokens')),
             completion_tokens=_optional_int(usage.get('completion_tokens')),
+            cached_tokens=_optional_int(cached_tokens),
         )
 
     def _raise_for_error_status(self, response: httpx.Response) -> None:

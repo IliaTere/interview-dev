@@ -1,8 +1,17 @@
+import hashlib
 import re
 from dataclasses import dataclass
 from typing import Literal
+from uuid import UUID
 
 ModelMode = Literal['auto', 'default']
+EXPERIMENT = 'optimal-model-v1'
+
+
+def experiment_group(user_id: UUID, control_percent: int) -> Literal['control', 'router']:
+    digest = hashlib.sha256(f'{EXPERIMENT}:{user_id}'.encode()).hexdigest()
+    return 'control' if int(digest, 16) % 100 < control_percent else 'router'
+
 
 _CODE_PATTERN = re.compile(
     r'```|`[^`\n]+`|\btraceback\b|\bstack trace\b|\bexception\b'
